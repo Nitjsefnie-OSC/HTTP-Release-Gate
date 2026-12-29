@@ -41,8 +41,12 @@ def number(token):
     return x
 
 
+# One for all lines: `json.loads` would build a new one for each.
+DECODER = json.JSONDecoder(object_pairs_hook=unique, parse_constant=reject, parse_float=number)
+
+
 def decode(raw):
-    v = json.loads(raw.decode("utf-8"), object_pairs_hook=unique, parse_constant=reject, parse_float=number)
+    v = DECODER.decode(raw.decode("utf-8"))
     require(type(v) is dict)
     return v
 
@@ -209,7 +213,7 @@ def verified(f, manifest):
 def observations(path, n, manifest=None):
     """Consume a bounded set of matching k6 HTTP points. Never print raw evidence."""
     metrics, points = set(), {key: {} for key in POINTS}
-    size = 0
+    size, known = 0, {}
     with open(path, "rb") as f:
         if manifest is not None:
             f = verified(f, manifest)
@@ -247,7 +251,9 @@ def observations(path, n, manifest=None):
                 )
             )
             require(type(tags) is dict and all(type(v) is str for v in tags.values()))
-            identity = (stamp, tuple(sorted(tags.items())))
+            # Most points of a run have the same tags: keep each distinct set once.
+            labels = tuple(sorted(tags.items()))
+            identity = (stamp, known.setdefault(labels, labels))
             require(identity not in points[key])
             points[key][identity] = val
     require(len(points[DURATION]) == n and points[DURATION].keys() == points[FAILED].keys())
