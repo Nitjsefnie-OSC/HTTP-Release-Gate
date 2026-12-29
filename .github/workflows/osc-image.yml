@@ -59,7 +59,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/syft.tar.gz" -C "$RUNNER_TEMP" syft
           "$RUNNER_TEMP/syft" scan oci-archive:image/image.tar --source-name http-release-gate \
             -o spdx-json@2.3=image/image.spdx.json
-          jq -e 'any(.packages[]; .name == "PyYAML")' image/image.spdx.json
+          jq -e 'any(.packages[]; .name | ascii_downcase == "pyyaml")' image/image.spdx.json
       - name: Verify the SBOM against the image and the release commit
         id: verify
         env:
