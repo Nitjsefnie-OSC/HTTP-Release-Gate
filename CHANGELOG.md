@@ -4,6 +4,7 @@ Notable changes to HTTP Release Gate.
 
 ## [Unreleased]
 
+- Add opt-in `--warm-up N` for a single GET check: send up to 20 requests after readiness and before the samples. Their outcomes and durations are reported apart and never enter the success rate, p95 or p99. A failed warm-up blocks with `warm_up_failed` and skips the samples.
 - Add opt-in `--deadline-ms` for a single GET route: end each attempt after this many milliseconds in total, however often a slow response sends a few bytes. An expired attempt is `deadline_exceeded`, counts with its full duration and is not retried.
 - Export Prometheus metrics for a YAML suite with `--config gate.yml --format prometheus`: the overall decision, and the decision, success rate and p95 of each endpoint by its position in the policy. The metrics of a single check are unchanged.
 - Add opt-in `--stop-when-impossible`: stop scheduling samples once `--min-pct` is mathematically unreachable, drain in-flight attempts, and report requested/completed/skipped counts with partial statistics. Not available with p95, p99, error-budget or baseline checks.

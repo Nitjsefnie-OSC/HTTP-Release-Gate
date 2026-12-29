@@ -61,6 +61,7 @@ The CLI and [GitHub Action](../action.yml) target 127.0.0.1 only. For the inputs
 | `deadline-ms` | Off | CLI only, with `route` and GET, without `keep-alive`. End each attempt after 1–3600000 ms in total. See [Limit a slow response](#limit-a-slow-response). |
 | `keep-alive` | Off | Reuse one TCP/TLS connection across sequential work samples. |
 | `samples` | 20 GET/HEAD, 1 POST | Send 1–100 requests in total. |
+| `warm-up` | 0 | CLI only, one GET check without a baseline. Send 0–20 requests before the samples and report them apart. See [Warm up before measuring](#warm-up-before-measuring). |
 | `concurrency` | 1 | Use 1–8 workers. Multiple workers need a single GET route. |
 | `min-pct` | 95 | Require 1–100 percent success, in whole numbers. |
 | `stop-when-impossible` | Off | Stop scheduling samples once `min-pct` is mathematically unreachable (for example the sixth failure at 95% of 100). In-flight attempts finish, unstarted samples are skipped rather than counted as failures, and the report shows requested/completed/skipped counts with partial statistics. Single check only; not with `max-p95-ms`, `max-p99-ms`, `max-error-pct` or a baseline. |
@@ -129,6 +130,20 @@ http-release-gate --port 8001 --route /products --timeout-ms 2000 --deadline-ms 
 ```
 
 An attempt that runs out of time closes its connection and is a failed `deadline_exceeded`. Its full duration counts in p95 and it is never retried. The socket timeout still applies: a silent service fails with `transport_error` after `timeout-ms` if that comes first. Each sample has a deadline of its own, with several workers too. Reports show the limit and no response data.
+
+## Warm up before measuring
+
+The first requests after a start often pay for cold caches, and in a small sample one of them decides p95. `--warm-up` sends some requests first and keeps them out of the measured statistics.
+
+```sh
+http-release-gate --port 8001 --route /products --warm-up 2 --samples 5 --max-p95-ms 300
+```
+
+Readiness runs first when `--ready` and `--work` are used. The warm-up requests follow one after another, also with several workers, each on a connection of its own and with the assertions, timeout and deadline of a sample. The route then gets at most `warm-up` plus `samples` requests, so 7 here and never more than 120.
+
+Reports show the warm-up apart, with its outcomes and the duration of its first request. JSON has all durations under `warm_up`. The success rate, the sample count, p95 and p99 count only the samples, and Prometheus exports only those.
+
+The first failed warm-up blocks with the reason `warm_up_failed`, and the samples are skipped. It is not retried, so a service that fails only its very first request is blocked too. [`compare`](#compare-saved-reports) refuses two saved reports with different warm-up counts.
 
 ## Exit codes and reports
 

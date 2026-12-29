@@ -70,6 +70,14 @@ def latency(sample):
     return f"{measured} ms (limit {limit} ms)"
 
 
+def warm_up_summary(report):
+    warm = report["warm_up"]
+    if not warm["completed"]:
+        return "skipped"
+    return (f"{warm['outcomes'].get('ok', 0)}/{warm['requested']} successful, "
+            f"first {warm['durations_ms'][0]:.2f} ms, not in the statistics")
+
+
 def explain(report):
     baseline = report.get("baseline")
     if baseline and baseline["decision"] != "pass":
@@ -79,6 +87,14 @@ def explain(report):
             target = f"port {report['port']}" if report.get("port") else "the service"
             return f"Could not connect to {target}. Is your app running? Readiness failed (transport_error)."
         return f"Readiness failed ({report['ready']}). Work requests were skipped for this build."
+    if report.get("reason") == "warm_up_failed":
+        warm = report["warm_up"]
+        failure = next(code for code in warm["outcomes"] if code != "ok")
+        cause = f"Warm-up request {warm['completed']} of {warm['requested']} failed ({failure}). "
+        if failure == "transport_error":
+            target = f"port {report['port']}" if report.get("port") else "the service"
+            cause = f"Could not connect to {target}. Is your app running? " + cause
+        return cause + "Measured requests were skipped for this build."
     if report["decision"] == "pass":
         return "The candidate met all configured limits."
     if report.get("reason") == "p95_increase":
@@ -174,8 +190,9 @@ def card(name, sample):
             '<th scope="col">Outcome</th><th scope="col">Over p95 limit?</th>'
             f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div></details>'
         )
+    warm = f"Warm-up <b>{warm_up_summary(sample)}</b><br>" if "warm_up" in sample else ""
     return (f'<section><h2>{name} <strong>{percent(sample)}</strong></h2>'
-            f'<p>Readiness <b>{escape(sample["ready"])}</b> · {count}{errors}<br>'
+            f'<p>Readiness <b>{escape(sample["ready"])}</b> · {count}{errors}<br>{warm}'
             f'Work p95 <b>{latency(sample)}</b></p>'
             f'<ol>{"".join(cells)}</ol>{timings}<div class="errors">{details}</div></section>')
 
@@ -225,11 +242,12 @@ def markdown_table(headers: list[str], rows: list[list[str]]) -> str:
 
 def markdown_report(report: dict) -> str:
     """Render a GitHub-flavored Markdown summary for one check."""
-    return markdown_table(
+    table = markdown_table(
         ["Decision", "Readiness", "Success", "p95", "Explanation"],
         [[decision_label(report), report["ready"], percent(report), latency(report),
           explain(report)]],
     )
+    return f"{table}\n\nWarm-up: {warm_up_summary(report)}" if "warm_up" in report else table
 
 
 def markdown_suite_report(suite: dict) -> str:

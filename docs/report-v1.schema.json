@@ -113,6 +113,11 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 3600000
+        },
+        "warm_up": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 20
         }
       }
     }

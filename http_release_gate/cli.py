@@ -21,6 +21,7 @@ from .report import (
     markdown_report,
     markdown_suite_report,
     percent,
+    warm_up_summary,
 )
 from .request import (
     Request,
@@ -253,7 +254,7 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
           request: Request | None = None, ready_retries: int = 0,
           ready_retry_delay_ms: int = 250, concurrency: int = 1,
           max_p99_ms: int | None = None, error_bps: int | None = None,
-          stop_when_impossible: bool = False) -> dict:
+          stop_when_impossible: bool = False, warm_up: int = 0) -> dict:
     if request is None:
         request = Request()
     # Only the work route receives credentials or a body.
@@ -267,6 +268,15 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
                 break
             time.sleep(ready_retry_delay_ms / 1000)
             readiness = probe(port, ready, request=ready_req)
+    healthy = readiness in ("ok", "skipped")
+    warm_outcomes: Counter[str] = Counter()
+    warm_durations: list[int] = []
+    while healthy and len(warm_durations) < warm_up:
+        started = time.perf_counter_ns()
+        result = probe(port, work, key, read_body=True, request=request)
+        warm_durations.append(time.perf_counter_ns() - started)
+        warm_outcomes[result] += 1
+        healthy = result == "ok"
     results: Counter[str] = Counter()
     failures = []
     durations = []
@@ -281,7 +291,7 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
         probe_kwargs["captured_shape"] = captured_shape
     if request.shape is not None:
         probe_kwargs["drift_out"] = drift_lines
-    if readiness in ("ok", "skipped") and concurrency > 1:
+    if healthy and concurrency > 1:
         for index, result, elapsed in parallel_samples(
                 port, work, key, request, samples, concurrency,
                 invalid_lengths=invalid_lengths,
@@ -290,7 +300,7 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
             results[result] += 1
             if result != "ok":
                 failures.append({"request": index, "outcome": result})
-    elif readiness in ("ok", "skipped"):
+    elif healthy:
         conn = _make_connection(port, request) if request.keep_alive else None
         try:
             for index in range(1, samples + 1):
@@ -354,6 +364,12 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
                       partial=early_stopped)
         if early_stopped:
             report["reason"] = "success_impossible"
+    if warm_up:
+        report["warm_up"] = {"requested": warm_up, "completed": len(warm_durations),
+                             "outcomes": dict(warm_outcomes),
+                             "durations_ms": [ns / 1_000_000 for ns in warm_durations]}
+        if warm_durations and not healthy:
+            report["reason"] = "warm_up_failed"
     if max_p99_ms is not None:
         report.update(p99_ms=p99_ns / 1_000_000 if p99_ns is not None else None,
                       max_p99_ms=max_p99_ms, p99_exceeded=tail_slow)
@@ -407,6 +423,8 @@ def render(report):
         extra += f"Workers     {report['concurrency']}\n"
     if "deadline_ms" in report:
         extra += f"Deadline    {report['deadline_ms']} ms for each attempt\n"
+    if "warm_up" in report:
+        extra += f"Warm-up     {warm_up_summary(report)}\n"
     if "p99_ms" in report:
         value = "skipped" if report["p99_ms"] is None else f"{report['p99_ms']} ms"
         extra += f"p99         {value} (limit {report['max_p99_ms']} ms)\n"
@@ -593,6 +611,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--method", choices=["GET", "HEAD", "POST"], default="GET")
     parser.add_argument("--json-env", metavar="NAME", help="environment variable holding a repeatable JSON POST body")
     parser.add_argument("--samples", type=int, help="1 to 100 requests (default 20 GET/HEAD or 1 POST)")
+    parser.add_argument("--warm-up", type=int, metavar="N",
+                        help="send 0-20 unmeasured requests before the samples of a single GET check (default 0)")
     parser.add_argument("--concurrency", type=int, help="1-8 workers for a single local GET route")
     parser.add_argument("--max-p99-ms", type=int, help="maximum nearest-rank p99 in milliseconds")
     parser.add_argument("--max-error-pct", type=error_budget, metavar="PERCENT",
@@ -704,6 +724,11 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("port must be between 1 and 65535")
     if not 1 <= args.samples <= 100 or not 1 <= args.min_pct <= 100:
         parser.error("samples and min-pct must each be between 1 and 100")
+    if args.warm_up is not None and not 0 <= args.warm_up <= 20:
+        parser.error("warm-up must be between 0 and 20")
+    if args.warm_up and (args.method != "GET" or args.baseline_port is not None
+                         or args.demo == "drift" or args.interactive):
+        parser.error("--warm-up needs a single GET check")
     if args.concurrency is not None:
         if not 1 <= args.concurrency <= min(args.samples, 8):
             parser.error("concurrency must be 1-8 and cannot exceed samples")
@@ -779,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
                      args.max_p95_ms, request=request, ready_retries=args.ready_retries,
                      ready_retry_delay_ms=args.ready_retry_delay_ms,
                      concurrency=args.concurrency or 1, max_p99_ms=args.max_p99_ms, error_bps=args.max_error_pct,
-                     stop_when_impossible=args.stop_when_impossible)
+                     stop_when_impossible=args.stop_when_impossible, warm_up=args.warm_up or 0)
 
     def simulate(scenario: str) -> dict:
         service = LabService()
