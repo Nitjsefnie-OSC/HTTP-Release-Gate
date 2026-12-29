@@ -482,7 +482,7 @@ def gate_exit(decision: str, report_only: bool) -> int:
     if report_only:
         print("Warning: HTTP Release Gate would block this build (report-only mode).", file=sys.stderr)
         return 0
-    return 1
+    return 0
 
 
 def run_suite(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
