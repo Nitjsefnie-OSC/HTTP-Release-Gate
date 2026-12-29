@@ -1,0 +1,94 @@
+name: osc jenkins
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref: {required: true, type: string}
+permissions: {contents: read}
+jobs:
+  jenkins:
+    name: Jenkinsfile in a real Jenkins
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: {ref: "${{ inputs.target_ref }}", persist-credentials: false}
+      - run: git rev-parse HEAD
+      - name: Fetch the released app
+        run: |
+          curl -fsSL --max-time 60 -O https://github.com/ppsudipta/HTTP-Release-Gate/releases/download/v1.1.0/release-check.pyz
+      - name: Write the driver
+        run: |
+          mkdir -p "$RUNNER_TEMP/jk"
+          cat > "$RUNNER_TEMP/jk/drive.py" <<'DRIVE'
+          """Run examples/Jenkinsfile as a pipeline job in a real Jenkins; prints one line per case."""
+          import http.cookiejar, json, os, pathlib, subprocess, sys, time, urllib.error, urllib.request
+          from xml.sax.saxutils import escape
+          BASE = "http://127.0.0.1:8080"
+          opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
+          def call(path, data=None, headers=None):
+              return opener.open(urllib.request.Request(BASE + path, data=data, headers=headers or {}), timeout=30).read().decode()
+          for _ in range(120):
+              try:
+                  call("/api/json"); break
+              except (urllib.error.URLError, ConnectionError): time.sleep(2)
+          else: sys.exit("Jenkins did not start")
+          headers = {"Content-Type": "application/xml"}
+          try:
+              c = json.loads(call("/crumbIssuer/api/json")); headers[c["crumbRequestField"]] = c["crumb"]
+          except urllib.error.HTTPError: pass
+          source = pathlib.Path(sys.argv[1]).read_text()
+          bad = source.replace("--samples 50", "--samples 0")
+          cases = {"pass": (source, "SUCCESS", 1, 0), "block": (source.replace("--port 8001", "--port 8002"), "FAILURE", 1, 1), "invalid": (bad, "FAILURE", 0, 0)}
+          wrong = 0
+          for name, (text, want, total, failed) in cases.items():
+              assert name == "pass" or text != source
+              xml = f"<flow-definition><definition class='org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition'><script>{escape(text)}</script><sandbox>true</sandbox></definition></flow-definition>"
+              call(f"/createItem?name={name}", xml.encode(), headers)
+              space = f"/var/jenkins_home/workspace/{name}"
+              subprocess.run(["docker", "exec", "jk", "sh", "-c", f"mkdir -p {space} && cp /tmp/release-check.pyz {space}/"], check=True)
+              call(f"/job/{name}/build", b"", headers)
+              for _ in range(90):
+                  time.sleep(1)
+                  try: b = json.loads(call(f"/job/{name}/1/api/json"))
+                  except urllib.error.HTTPError: continue
+                  if b.get("result") and not b.get("building"): break
+              try: t = json.loads(call(f"/job/{name}/1/testReport/api/json")); tests = (t["passCount"] + t["failCount"], t["failCount"])
+              except urllib.error.HTTPError as e: tests = (0, 0) if e.code == 404 else ("?", e.code)
+              files = sorted(a["fileName"] for a in b["artifacts"])
+              ok = (b["result"], *tests) == (want, total, failed)
+              wrong += not ok
+              print(f"CASE {name}: build {b['result']}, tests {tests[0]}, failed {tests[1]}, archived {files} -> {'ok' if ok else 'WRONG'}", flush=True)
+              print(call(f"/job/{name}/1/consoleText"))
+          sys.exit(1 if wrong else 0)
+          DRIVE
+          cat > "$RUNNER_TEMP/jk/app.py" <<'APP'
+          import threading
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          def app(work):
+              class H(BaseHTTPRequestHandler):
+                  def do_GET(self):
+                      body = b'{"products": []}' if self.path == "/health" else work
+                      self.send_response(200); self.send_header("Content-Length", str(len(body))); self.end_headers(); self.wfile.write(body)
+                  def log_message(self, *a): pass
+              return H
+          threading.Thread(target=ThreadingHTTPServer(("127.0.0.1", 8002), app(b"{}")).serve_forever).start()
+          ThreadingHTTPServer(("127.0.0.1", 8001), app(b'{"products": []}')).serve_forever()
+          APP
+      - name: Start Jenkins
+        run: |
+          cat > "$RUNNER_TEMP/jk/Dockerfile" <<'D'
+          FROM jenkins/jenkins:lts-jdk21
+          USER root
+          RUN apt-get update && apt-get install -y --no-install-recommends python3
+          USER jenkins
+          RUN jenkins-plugin-cli --plugins workflow-aggregator junit
+          D
+          docker build -q -t jk "$RUNNER_TEMP/jk"
+          docker run -d --name jk -p 127.0.0.1:8080:8080 -e JAVA_OPTS=-Djenkins.install.runSetupWizard=false jk
+          docker cp release-check.pyz jk:/tmp/release-check.pyz
+          docker cp "$RUNNER_TEMP/jk/app.py" jk:/tmp/app.py
+          docker exec -d jk python3 /tmp/app.py
+      - name: Run the pipeline
+        run: python3 "$RUNNER_TEMP/jk/drive.py" examples/Jenkinsfile
+      - if: failure()
+        run: docker logs jk | tail -n 80
