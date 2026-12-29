@@ -1,0 +1,65 @@
+name: OSC k6 groups
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  k6:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Write the server and the test
+        run: |
+          mkdir -p w && cd w
+          cat > server.py <<'PY'
+          import itertools, time
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          seen = {p: itertools.count(1) for p in ("/checkout", "/search", "/health")}
+          class H(BaseHTTPRequestHandler):
+              protocol_version = "HTTP/1.1"
+              def do_GET(self):
+                  path, _, mode = self.path.partition("?")
+                  if mode == "reset":
+                      seen.update({p: itertools.count(1) for p in seen}); n = 0
+                  else:
+                      n = next(seen[path])
+                  time.sleep({"/checkout": 0.5 if n in (7, 15) else 0.1, "/search": 0.04, "/health": 0.01}[path])
+                  bad = mode == "fail" and path == "/search" and n in (3, 9)
+                  self.send_response(503 if bad else 200)
+                  self.send_header("Content-Length", "0"); self.end_headers()
+              def log_message(self, *a): pass
+          ThreadingHTTPServer(("127.0.0.1", 8731), H).serve_forever()
+          PY
+          cat > test.js <<'JS'
+          import http from 'k6/http';
+          const extra = __ENV.MODE === 'fail';
+          const d = ['p(95)<=250', 'p(99)<=400', 'p(95)<=600', 'p(99)<=700'];
+          const r = ['rate<0.05', 'rate<=0.05', 'rate<=0.1', 'rate<0.1'];
+          const thresholds = { http_req_duration: d, http_req_failed: r };
+          for (const g of ['checkout', 'search']) {
+            thresholds[`http_req_duration{name:${g}}`] = d;
+            thresholds[`http_req_failed{name:${g}}`] = r;
+          }
+          thresholds['http_req_duration{name:absent}'] = ['p(95)<=1'];
+          export const options = { vus: 1, iterations: 20, thresholds, summaryTrendStats: ['p(95)', 'p(99)', 'count'] };
+          const q = extra ? '?fail' : '';
+          export default function () {
+            http.get(`http://127.0.0.1:8731/checkout${q}`, { tags: { name: 'checkout' } });
+            http.get(`http://127.0.0.1:8731/search${q}`, { tags: { name: 'search' } });
+            if (extra) http.get('http://127.0.0.1:8731/health?x');
+          }
+          JS
+      - name: Run k6 twice
+        run: |
+          cd w
+          python3 server.py & sleep 1
+          docker run --rm grafana/k6 version | tee version.txt
+          for mode in plain fail; do
+            curl -s --max-time 5 'http://127.0.0.1:8731/health?reset'
+            docker run --rm --network host -u "$(id -u)" -v "$PWD:/w" -w /w -e MODE=$mode grafana/k6 run --out json=/w/$mode.ndjson --summary-export=/w/$mode-summary.json test.js > $mode.txt 2>&1 || echo "k6 exit $?" | tee -a $mode.txt
+            cat $mode.txt
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: k6
+          path: w/
