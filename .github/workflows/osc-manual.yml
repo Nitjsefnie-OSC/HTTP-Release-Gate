@@ -6,10 +6,10 @@
 #   - loopback-tests
 #   - record-walkthrough [keeps its own if: (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/improve/verified-walkthrough') - evaluated as written on workflow_dispatch too]
 # DELIBERATELY EXCLUDED (loud):
-#   - kubernetes-gate: if: only fires on pull_request, so it is skipped under workflow_dispatch
-#   - pr-summary: if: only fires on pull_request, so it is skipped under workflow_dispatch; reads event payloads a workflow_dispatch does not carry
-#   - publish: if: only fires on push, so it is skipped under workflow_dispatch
-#   - publish-packages: needs excluded job publish
+#   - kubernetes-gate: not in the keep list
+#   - pr-summary: not in the keep list
+#   - publish: not in the keep list
+#   - publish-packages: not in the keep list
 
 name: OSC manual CI
 
@@ -65,6 +65,18 @@ jobs:
         status=0
         release-check --demo regression --format json || status=$?
         test "$status" = 1
+    - name: Verify policy review and offline enforcement separately
+      run: |
+        d=examples/policy-review
+        status=0
+        http-release-gate review demo || status=$?
+        test "$status" = 1
+        http-release-gate review k6 "$d/main.json" "$d/keep-p99.json" --count 20 --evidence "$d/checkout.ndjson"
+        http-release-gate evaluate "$d/pr.json" --count 20 --evidence "$d/checkout.ndjson" --json
+        status=0
+        http-release-gate evaluate "$d/main.json" --count 20 --evidence "$d/checkout.ndjson" --junit "$RUNNER_TEMP/k6.xml" || status=$?
+        test "$status" = 1
+        grep -F '<failure ' "$RUNNER_TEMP/k6.xml"
     - name: Run the container offline
       run: |
         docker build -t release-check:ci .
@@ -82,7 +94,7 @@ jobs:
     - run: mkdir -p evidence
     - name: Generate a policy and compare two local artifacts
       run: |
-        http-release-gate --version | grep -F '1.0.0'
+        http-release-gate --version | grep -F '1.1.0'
         http-release-gate init --port 18887 --from-openapi examples/openapi.yml --output "$RUNNER_TEMP/generated.yml"
         http-release-gate --validate-config "$RUNNER_TEMP/generated.yml"
         http-release-gate --config "$RUNNER_TEMP/generated.yml" --format json-v1
