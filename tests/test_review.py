@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+import unittest.mock
 from itertools import product
 from pathlib import Path
 
@@ -10,6 +11,12 @@ from http_release_gate import review as R
 
 D = Path(__file__).resolve().parents[1] / "examples" / "policy-review"
 MEASURED = D / "checkout.ndjson"
+CHECKS = {
+    "expect-status": 200,
+    "expect-content-type": "application/json",
+    "require-header": "X-Private-Name",
+    "require-key": "data.private_key",
+}
 
 
 def rules(name):
@@ -238,3 +245,90 @@ class ReviewTests(unittest.TestCase):
         self.tmp.write_text(self.tmp.read_text().replace("/checkout", "/other"))
         with self.assertRaises(ValueError):
             R.native_pair(self.tmp, D / "change.yml")
+
+    def review_checks(self, base, proposed):
+        """Review two policies that differ in these response checks alone."""
+        loaded = []
+        for checks in (base, proposed):
+            self.tmp.write_text(json.dumps({"port": 8001, "endpoints": [{"route": "/health", **checks}]}))
+            loaded.append(self.tmp.read_text())
+        other = self.tmp.with_name("proposed.yml")
+        self.tmp.write_text(loaded[0])
+        other.write_text(loaded[1])
+        return R.review(*R.native_pair(self.tmp, other))
+
+    def test_each_weakened_response_check_has_its_own_example(self):
+        weaker = {"expect-status": [200, 302], "expect-content-type": None, "require-header": None, "require-key": None}
+        outcomes = {
+            "expect-status": "http_302",
+            "expect-content-type": "content_type_mismatch",
+            "require-header": "missing_header",
+            "require-key": "missing_key",
+        }
+        for name, outcome in outcomes.items():
+            with self.subTest(check=name):
+                proposed = {k: v for k, v in {**CHECKS, name: weaker[name]}.items() if v is not None}
+                result = self.review_checks(CHECKS, proposed)
+                self.assertEqual((result["review"], result["examples"]), ("REVIEW", {}))
+                (row,) = result["response_examples"]
+                self.assertEqual((row["check"], row["change"]), (name, "NEWLY_ACCEPTED"))
+                self.assertEqual(row["status"], 302 if name == "expect-status" else 200)
+                self.assertEqual((row["base"]["outcome"], row["proposed"]["outcome"]), (outcome, "ok"))
+                self.assertEqual((row["base"]["failures"], row["proposed"]["failures"]), (20, 0))
+                self.assertEqual(row["single_restorations_that_block_this_example"], [name])
+                self.assertNotIn("private", json.dumps(result).lower())
+
+                # The same edit the other way round is stricter.
+                result = self.review_checks(proposed, CHECKS)
+                self.assertEqual(result["review"], "NO_RELAXATION_FOUND")
+                self.assertEqual([r["change"] for r in result["response_examples"]], ["NEWLY_BLOCKED"])
+
+    def test_all_response_checks_removed_at_once(self):
+        result = self.review_checks(CHECKS, {})
+        found = {r["check"]: r["single_restorations_that_block_this_example"] for r in result["response_examples"]}
+        names = ("expect-content-type", "require-header", "require-key")
+        self.assertEqual(found, {name: [name] for name in names})
+
+    def test_a_replaced_response_check_changes_both_ways(self):
+        for name, value in (
+            ("expect-status", 201),
+            ("expect-content-type", "text/plain"),
+            ("require-header", "X-Other"),
+            ("require-key", "other"),
+        ):
+            with self.subTest(check=name):
+                rows = self.review_checks(CHECKS, {**CHECKS, name: value})["response_examples"]
+                self.assertEqual([r["change"] for r in rows], ["NEWLY_ACCEPTED", "NEWLY_BLOCKED"])
+
+    def test_a_required_content_type_header(self):
+        rows = self.review_checks({"require-header": "Content-Type"}, {})["response_examples"]
+        self.assertEqual([r["base"]["outcome"] for r in rows], ["missing_header"])
+        both = {"require-header": "content-type", "expect-content-type": "application/json"}
+        rows = self.review_checks(both, {"require-header": "content-type"})["response_examples"]
+        self.assertEqual([r["base"]["outcome"] for r in rows], ["content_type_mismatch"])
+
+    def test_equal_or_nested_response_checks_are_no_relaxation(self):
+        for base, proposed in (
+            (CHECKS, CHECKS),
+            ({"expect-status": [200, 204]}, {"expect-status": [204, 200]}),
+            ({"require-header": "ETag"}, {"require-header": "etag"}),
+            ({"require-key": "data"}, {"require-key": "data.id"}),
+        ):
+            with self.subTest(base=base, proposed=proposed):
+                self.assertEqual(self.review_checks(base, proposed)["review"], "NO_RELAXATION_FOUND")
+
+    def test_other_response_checks_are_unsupported(self):
+        for extra in ({"expect-json": "true"}, {"expect-type": "string"}, {"min-items": 1}, {"max-items": 5}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                self.review_checks({"require-key": "a", **extra}, {"require-key": "a", **extra})
+
+    def test_response_checks_from_the_command_line(self):
+        for files, status, text in (
+            (("with-key.yml", "without-key.yml"), 1, "Restore only require-key"),
+            (("without-key.yml", "with-key.yml"), 0, "NEWLY_BLOCKED | require-key"),
+            (("with-key.yml", "with-key.yml"), 0, "NO_RELAXATION_FOUND"),
+        ):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), unittest.mock.patch("socket.socket", side_effect=AssertionError):
+                self.assertEqual(R.main(["gate", *(str(D / f) for f in files)]), status)
+            self.assertIn(text, out.getvalue())

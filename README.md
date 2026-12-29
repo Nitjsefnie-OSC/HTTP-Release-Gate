@@ -134,7 +134,7 @@ Both projects can block CI on latency or error thresholds. Choose the question y
 | Would a change to our rules accept a previously blocked case? | `http-release-gate review` with two policies and optional k6 evidence |
 | Does one policy accept this saved k6 run? | `http-release-gate evaluate` with JSON and optional JUnit output |
 
-Keep your existing k6 test. Review supports a [limited set of global thresholds and single-endpoint YAML budgets](https://github.com/ppsudipta/HTTP-Release-Gate/blob/main/docs/policy-review.md). The new commands run through the CLI. The composite Action runs live checks.
+Keep your existing k6 test. Review supports a [limited set of global thresholds and single-endpoint YAML budgets and response checks](https://github.com/ppsudipta/HTTP-Release-Gate/blob/main/docs/policy-review.md). The new commands run through the CLI. The composite Action runs live checks.
 
 [Get help or report a problem](SUPPORT.md)
 
