@@ -1,6 +1,10 @@
 # HTTP Release Gate reference
 
-Use the installed `http-release-gate` command, `python3 release-check.pyz` or `python3 -m http_release_gate` from the repository root. Existing `release-check` commands and the source launcher `python3 release_check.py` still work. Check [SHA256SUMS](https://github.com/ppsudipta/HTTP-Release-Gate/releases/download/v1.0.0/SHA256SUMS) alongside the downloads.
+Use the installed `http-release-gate` command, `python3 release-check.pyz` or `python3 -m http_release_gate` from the repository root. Existing `release-check` commands and the source launcher `python3 release_check.py` still work. Check [SHA256SUMS](https://github.com/ppsudipta/HTTP-Release-Gate/releases/download/v1.1.0/SHA256SUMS) alongside the downloads.
+
+## Review policies and evaluate k6 results
+
+Run `http-release-gate review demo` to see a policy change that both tightens and weakens a gate. Exit 1 is expected. Use `evaluate` for an offline release decision on one recorded run. See [supported inputs, controls and exit codes](policy-review.md).
 
 ## Generate a policy
 
@@ -71,7 +75,7 @@ Use an ASCII path beginning with a single slash. URL-encode spaces and non-ASCII
 Set a CI secret to the complete Authorization header value, including its scheme. For the CLI, supply the variable name using `--auth-env API_AUTH`. For GitHub Actions, use `auth: 'true'`. A missing or empty variable stops the check before any request. Use only trusted code and an isolated test service with a limited test credential. Never send secrets to a contributor's unreviewed build.
 
 ```yaml
-- uses: ppsudipta/HTTP-Release-Gate@v1.0.0
+- uses: ppsudipta/HTTP-Release-Gate@v1.1.0
   env:
     HTTP_RELEASE_GATE_AUTHORIZATION: ${{ secrets.TEST_API_AUTH }}
   with:
@@ -139,7 +143,7 @@ For GitHub Actions, start your test API on the runner first. Use a route where t
 ```yaml
 - name: Preview the product check
   id: products
-  uses: ppsudipta/HTTP-Release-Gate@v1.0.0
+  uses: ppsudipta/HTTP-Release-Gate@v1.1.0
   with:
     port: '8001'
     route: '/products'
@@ -163,7 +167,7 @@ After starting the sample API on the runner, add these steps under `jobs.<job_id
 - name: Trial the products gate
   id: trial
   continue-on-error: true
-  uses: ppsudipta/HTTP-Release-Gate@v1.0.0
+  uses: ppsudipta/HTTP-Release-Gate@v1.1.0
   with:
     port: '8001'
     route: '/products.json'
@@ -263,7 +267,7 @@ Within 1.x, existing documented flags, exit codes, Action inputs and the v1 repo
 
 ## Docker
 
-Use [ppsudipta/http-release-gate:1.0.0](https://hub.docker.com/r/ppsudipta/http-release-gate) or build locally. See the [Compose walkthrough](../examples/compose/README.md) for isolated pass and block checks.
+Use [ppsudipta/http-release-gate:1.1.0](https://hub.docker.com/r/ppsudipta/http-release-gate) or build locally. See the [Compose walkthrough](../examples/compose/README.md) for isolated pass and block checks.
 
 ```sh
 docker build -t http-release-gate:local .
@@ -352,7 +356,7 @@ The socket timeout is 1–60000 milliseconds per blocking operation, including r
 
 ```yaml
 - run: python3 -m pip install "PyYAML>=6.0.2,<7"
-- uses: ppsudipta/HTTP-Release-Gate@v1.0.0
+- uses: ppsudipta/HTTP-Release-Gate@v1.1.0
   with:
     config: examples/gate.yml
     junit: gate.xml

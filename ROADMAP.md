@@ -1,6 +1,20 @@
-# Road to v2.0
+# HTTP Release Gate 1.x roadmap
 
-HTTP Release Gate helps CI/CD pipelines make fast, reliable and evidence-based release decisions. The project is evolving toward a lightweight, high-performance, secure release validation platform that DevOps and SRE teams can confidently evaluate for production workflows.
+Our goal is to help reviewers catch release policy changes that silently weaken a check. Keep the measurements fixed, show when the decision changes and verify a proposed correction. Keep live checks small enough to run in CI.
+
+## What to try in 1.1
+
+Use the [checkout walkthrough](docs/policy-review.md) to reproduce a blocked run that passes after a p99 rule disappears. Restore just that rule to verify the cause. Compare a native sample-count change, or evaluate saved k6 data with JSON and JUnit ([#60](https://github.com/ppsudipta/HTTP-Release-Gate/issues/60)).
+
+## Next priorities
+
+1. [Show the evidence in CI](https://github.com/ppsudipta/HTTP-Release-Gate/issues/121). Separate recorded decisions from synthetic examples, even when they disagree.
+2. [Catch removed JSON requirements](https://github.com/ppsudipta/HTTP-Release-Gate/issues/122). Reproduce a false pass using a generated HTTP 200 response and the actual response checker.
+3. [Review per-route k6 budgets](https://github.com/ppsudipta/HTTP-Release-Gate/issues/123). Demonstrate a checkout failure hidden by an aggregate and compare the result with k6.
+
+Each addition needs a reproducible decision change, an unchanged or stricter control, invalid-input tests and a documented limit. Track how often reviewers can reproduce the finding and report missed cases using sanitized examples.
+
+We defer fixed-rate scheduling, ramp stages and weighted traffic generation (#52, #53 and #58). Use k6 for those workloads and bring the resulting evidence into the review.
 
 ## Engineering principles
 
@@ -13,7 +27,7 @@ HTTP Release Gate helps CI/CD pipelines make fast, reliable and evidence-based r
 
 ## Development priorities
 
-The following themes guide work across the v1.x releases toward v2.0. They are not fixed release dates or promises; priorities can evolve with evidence, contributor feedback and real use cases.
+These engineering priorities support the 1.x work. Their order can change as contributors share results.
 
 ### Reliable foundations
 
@@ -38,13 +52,11 @@ Related issues: [#46](https://github.com/ppsudipta/HTTP-Release-Gate/issues/46),
 - Improve policy setup, safe local imports, CI reporting and examples.
 - Expand practical GitHub Actions, GitLab CI, Jenkins, Docker and Kubernetes workflows while keeping permissions minimal.
 - Make existing release evidence easier to consume through standard machine-readable reports and observability integrations.
-- Explore evaluation of existing load-test evidence without becoming a general-purpose load generator.
+- Extend offline evaluation only when supported semantics can be checked against the source tool.
 
 Related issues: [#32](https://github.com/ppsudipta/HTTP-Release-Gate/issues/32), [#33](https://github.com/ppsudipta/HTTP-Release-Gate/issues/33), [#41](https://github.com/ppsudipta/HTTP-Release-Gate/issues/41), [#47](https://github.com/ppsudipta/HTTP-Release-Gate/issues/47), [#60](https://github.com/ppsudipta/HTTP-Release-Gate/issues/60), [#104](https://github.com/ppsudipta/HTTP-Release-Gate/issues/104).
 
-### v2.0 release objectives
-
-We will assess v2.0 against measurable engineering outcomes, not a feature count.
+### Release criteria for 1.x
 
 - Required regression, integration and release verification checks pass for the supported environments.
 - Security review and dependency checks find no unresolved critical issues in the release scope.

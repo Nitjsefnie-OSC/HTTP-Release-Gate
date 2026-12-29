@@ -2,6 +2,12 @@
 
 Notable changes to HTTP Release Gate.
 
+## [1.1.0] - 2026-12-29
+
+- Review two supported release policies offline and show reproducible cases that change the decision. Test individual restorations and separate generated examples from recorded k6 measurements.
+- Apply global k6 thresholds to saved granular JSON with an expected request count, optional JSON output and JUnit. See [examples and limits](docs/policy-review.md).
+- Include native p99 and error budgets, bounded concurrency and validation improvements from the 1.x development branch. Existing live checks keep their exit codes.
+
 ## [1.0.0] - 2026-12-28
 
 - Generate a policy from prompts, explicit options or a local OpenAPI 3.x file. Check the policy offline with `--validate-config`.

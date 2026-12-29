@@ -1,6 +1,19 @@
 # HTTP Release Gate
 
-**Stop a release when your API returns the wrong data or responds too slowly.** Run a check on your CI runner before deployment. Get a pass or block decision, the error rate and p95 latency.
+**Would this pull request let a previously blocked release pass?** Compare two release policies offline. Replay the same k6 results under both rules, see what changes and test which old limit would block the example again.
+
+A checkout team tightens p95 from 250 to 200 ms but accidentally removes its p99 limit. In the [20-request checkout example](https://github.com/ppsudipta/HTTP-Release-Gate/blob/main/docs/policy-review.md), all requests succeed. The same run goes from **BLOCK to PASS** because p99 reaches 751 ms. Restore the 400 ms limit and it blocks again.
+
+```sh
+python -m pip install http-release-gate==1.1.0
+http-release-gate review demo
+```
+
+This offline demo generates examples and intentionally exits **1** for review. Exit 0 means no relaxation was found in a bounded search. It cannot approve a deployment. Exit 2 means invalid or unsupported input.
+
+[Replay recorded k6 data or review YAML](https://github.com/ppsudipta/HTTP-Release-Gate/blob/main/docs/policy-review.md) · [Compare tools](#how-is-it-different-from-k6) · [1.x roadmap](https://github.com/ppsudipta/HTTP-Release-Gate/blob/main/ROADMAP.md)
+
+You can also check a live local API for unexpected responses, errors and slow requests before deployment.
 
 [![Sponsor this project](https://raw.githubusercontent.com/ppsudipta/HTTP-Release-Gate/main/docs/sponsor.svg)](https://github.com/sponsors/ppsudipta)
 
@@ -15,7 +28,7 @@
 Start your API on the same Linux runner with Python 3.10+ and Bash. A port and one route are enough.
 
 ```yaml
-- uses: ppsudipta/HTTP-Release-Gate@v1.0.0
+- uses: ppsudipta/HTTP-Release-Gate@v1.1.0
   with:
     port: '8001'
     route: '/products.json?limit=5'
@@ -76,7 +89,7 @@ For a CI job summary, use `--format markdown`. To check status without reading a
 
 See the [full CLI & YAML reference](https://github.com/ppsudipta/HTTP-Release-Gate/blob/main/docs/usage.md) for `--expect-status`, `--keep-alive`, `--ignore-field`, YAML suites, and HTML/JUnit reports.
 
-For a standalone download, get [release-check.pyz](https://github.com/ppsudipta/HTTP-Release-Gate/releases/download/v1.0.0/release-check.pyz) and run `python3 release-check.pyz --demo healthy`. The [GitHub release](https://github.com/ppsudipta/HTTP-Release-Gate/releases/tag/v1.0.0) includes the wheel and checksums.
+For a standalone download, get [release-check.pyz](https://github.com/ppsudipta/HTTP-Release-Gate/releases/download/v1.1.0/release-check.pyz) and run `python3 release-check.pyz --demo healthy`. The [GitHub release](https://github.com/ppsudipta/HTTP-Release-Gate/releases/tag/v1.1.0) includes the wheel and checksums.
 
 ## Choose your next check
 
@@ -98,7 +111,7 @@ For a standalone download, get [release-check.pyz](https://github.com/ppsudipta/
 
 ### What does HTTP Release Gate do?
 
-It sends a small set of HTTP requests to a local service and returns `pass` or `block` against your rules. For example, a checkout API can return HTTP 200 with a login page. Requiring an `order_id` JSON field catches that mistake.
+It reviews policy changes offline and evaluates saved k6 data. In live mode it sends a small set of HTTP requests to a local service and returns `pass` or `block` against your rules. For example, a checkout API can return HTTP 200 with a login page. Requiring an `order_id` JSON field catches that mistake.
 
 ### When should I use it?
 
@@ -106,17 +119,28 @@ Run it in CI after starting your application and before deploying it. Use it to 
 
 ### What are its limits?
 
-It targets `127.0.0.1` and samples up to 100 requests per check. Concurrency is limited to eight workers on a single GET route. A passing sample cannot establish production capacity. Your pipeline handles deployment and rollback.
+The live check targets `127.0.0.1` and samples up to 100 requests per check. Concurrency is limited to eight workers on a single GET route. A passing sample cannot establish production capacity. Your pipeline handles deployment and rollback.
 
 ### How is it different from k6?
 
-Both tools can fail CI on a latency threshold. Use HTTP Release Gate for a focused question like “Does this build return the expected JSON within our p95 limit?” Use [k6 scenarios](https://grafana.com/docs/k6/latest/using-k6/scenarios/) and [thresholds](https://grafana.com/docs/k6/latest/using-k6/thresholds/) to ask “Does it still meet that limit as traffic increases?” You can run the gate on each pull request and k6 before a major release.
+Both projects can block CI on latency or error thresholds. Choose the question you need to answer.
+
+| Question | Tool or command |
+| --- | --- |
+| Does my API handle this traffic pattern within budget? | [k6 scenarios](https://grafana.com/docs/k6/latest/using-k6/scenarios/) and [thresholds](https://grafana.com/docs/k6/latest/using-k6/thresholds/) |
+| Is the endpoint still working over time? | An API monitor such as SolidPing |
+| Did an API specification change break compatibility? | A specification comparison tool such as [oasdiff](https://www.oasdiff.com/) |
+| Did the build get slower? | `http-release-gate compare` with two saved build reports |
+| Would a change to our rules accept a previously blocked case? | `http-release-gate review` with two policies and optional k6 evidence |
+| Does one policy accept this saved k6 run? | `http-release-gate evaluate` with JSON and optional JUnit output |
+
+Keep your existing k6 test. Review supports a [limited set of global thresholds and single-endpoint YAML budgets](https://github.com/ppsudipta/HTTP-Release-Gate/blob/main/docs/policy-review.md). The new commands run through the CLI. The composite Action runs live checks.
 
 [Get help or report a problem](SUPPORT.md)
 
 ## Project direction
 
-Our goal is to make release validation fast, secure, predictable and easy to integrate into CI/CD, with measurable performance and minimal operational overhead. Explore the [Road to v2.0](ROADMAP.md) and [performance engineering principles](docs/performance.md). Feedback and focused contributions are welcome.
+Our [1.x roadmap](ROADMAP.md) prioritizes reviewable policy changes, reliable release decisions and [measured performance](docs/performance.md). A useful contribution starts with a case where changing a rule changes the decision.
 
 ## Contribute
 

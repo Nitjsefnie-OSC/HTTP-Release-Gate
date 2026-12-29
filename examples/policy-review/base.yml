@@ -1,0 +1,6 @@
+port: 8001
+endpoints:
+  - route: /checkout
+    samples: 19
+    min-pct: 95
+    max-p95-ms: 250

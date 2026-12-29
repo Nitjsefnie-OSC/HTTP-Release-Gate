@@ -437,9 +437,10 @@ def run_suite(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
-                                     epilog="Use init to generate YAML, --validate-config FILE to validate "
+                                     epilog="Use review to compare policies offline, evaluate to check saved k6 data, "
+                                     "init to generate YAML, --validate-config FILE to validate "
                                             "offline, or compare BASELINE CANDIDATE for saved reports.")
-    parser.add_argument("--version", action="version", version="http-release-gate 1.0.0")
+    parser.add_argument("--version", action="version", version="http-release-gate 1.1.0")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--config", metavar="YAML", help="check a list of local GET endpoints")
     parser.add_argument("--timeout-ms", type=int, help="socket timeout in milliseconds (default 2000)")
@@ -531,6 +532,10 @@ def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["compare"]:
         return compare_files(argv[1:])
+    if argv[:1] in (["review"], ["evaluate"]):
+        from .review import evaluate
+        from .review import main as review
+        return (evaluate if argv[0] == "evaluate" else review)(argv[1:])
     if argv[:1] == ["init"]:
         from .setup_policy import generate
         return generate(argv[1:])
