@@ -2,7 +2,7 @@
 
 Start with the [offline checkout example](../docs/policy-review.md) for k6 replay and native YAML policy review.
 
-For GitHub Actions, copy [this complete workflow](github-actions.yml). To reproduce a latency failure locally, try the [Node.js example](node/README.md).
+For GitHub Actions, copy [this complete workflow](github-actions.yml). To review a change of the policy itself in a pull request, add [this one](github-policy-review.yml). To reproduce a latency failure locally, try the [Node.js example](node/README.md).
 
 For GitLab and Jenkins, download the [standalone Python app](https://github.com/ppsudipta/HTTP-Release-Gate/releases/tag/v1.1.0) and verify it against SHA256SUMS. Place it at the workspace root. Start your candidate **in the same runner network namespace** and wait for startup before invoking the gate. Adapt the port, safe GET routes and limits to your service. Both examples block promotion on a failed check and retain the HTML and JSON reports.
 

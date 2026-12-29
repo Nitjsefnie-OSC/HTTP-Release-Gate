@@ -175,6 +175,39 @@ Endpoint 3 of the proposed policy | ADDED | nothing to compare it with
 - A changed port, a changed timeout of a matched endpoint or an unsupported field in any endpoint exits 2 for the whole policy. There is no partial report.
 - With `--json`, the results are in `endpoints` instead of `examples` and `response_examples` at the top level. An entry has the positions `base` and `proposed`, counted from 1 or `null`, the `name` if there is one, and `match`: `MATCHED`, `REMOVED` or `ADDED`. A matched one also has its own `review` and examples. A route is never printed. Two policies with one endpoint each keep the format above.
 
+## Show the result on a CI job page
+
+`--markdown` prints the same result as a summary for a job page, in place of `--json`:
+
+```sh
+http-release-gate review k6 "$d/main.json" "$d/pr.json" --count 20 --evidence "$d/checkout.ndjson" --markdown
+```
+
+> ### Policy review: REVIEW
+>
+> The proposed policy accepts something that the base policy blocks.
+>
+> | Case | Policy | Decision | Failures | p95 | p99 | Violated |
+> | --- | --- | --- | --- | --- | --- | --- |
+> | **Recorded run**: newly accepted | base | BLOCK | 0/20 | 151.805 ms | 751.049 ms | p(99)<=400 ms |
+> |  | proposed | PASS | 0/20 | 151.805 ms | 751.049 ms | none |
+> | **Synthetic example**: newly accepted (1 × 471 ms, 19 × 100 ms) | base | BLOCK | 0/20 | 118.55 ms | 400.51 ms | p(99)<=400 ms |
+> |  | proposed | PASS | 0/20 | 118.55 ms | 400.51 ms | none |
+> | **Synthetic example**: newly blocked (2 × 201 ms, 18 × 100 ms) | base | PASS | 0/20 | 201 ms | 201 ms | none |
+> |  | proposed | BLOCK | 0/20 | 201 ms | 201 ms | p(95)<=200 ms |
+>
+> - Recorded run: restoring only `p(99)<=400 ms` blocks it.
+> - Synthetic example (1 × 471 ms, 19 × 100 ms): restoring only `p(99)<=400 ms` blocks it.
+>
+> A bounded search can miss cases. This summary never approves a deployment.
+
+- A recorded run and made-up cases never share a row. The recorded run is listed even when both policies decide the same, so a synthetic finding beside it stays visible. Without `--evidence` the summary says that no recorded run was compared.
+- With several endpoints, those that need a review come first with a table each. The others get one line.
+- The exit codes are the same. After exit 2 nothing is printed to standard output.
+- The summary holds measurements, limits, the names of response checks, the name of a manifest's check and the `name` of an endpoint, each name in a code span. It never holds a route, a header, a key, a tag or a path.
+
+[This workflow](../examples/github-policy-review.yml) reviews a change of `gate.yml` in a pull request, with read access to the repository only. It takes the base policy from the base commit and both files as data. A finding ends with exit 1, so the check is red until a reviewer has looked at it: do not make it a required one if an intentional relaxation may merge. On `pull_request`, GitHub takes the workflow file from the pull request too, so have changes of `.github/workflows` approved with [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
+
 ## Where this fits
 
 Use k6 for traffic scenarios and run thresholds, an API monitor for recurring checks, a specification diff for contract changes and a rollout controller for traffic promotion. HTTP Release Gate can also check a local service directly. Its policy review holds the measurements fixed, changes the rules and tests individual restorations. To compare measurements from two builds under a fixed policy instead, use [compare](usage.md#compare-saved-reports).

@@ -530,16 +530,93 @@ def show_result(result):
         show(row)
 
 
+def endpoint_title(row, name):
+    if row["base"] is None:
+        return f"Endpoint {row['proposed']}{name} of the proposed policy"
+    moved = "" if row["proposed"] in (None, row["base"]) else f", {row['proposed']} of the proposed one"
+    return f"Endpoint {row['base']}{name} of the base policy{moved}"
+
+
 def show_endpoint(row):
-    name = f" ({row['name']})" if "name" in row else ""
+    title = "\n" + endpoint_title(row, f" ({row['name']})" if "name" in row else "")
     if row["match"] == "ADDED":
-        print(f"\nEndpoint {row['proposed']}{name} of the proposed policy | ADDED | nothing to compare it with")
+        print(f"{title} | ADDED | nothing to compare it with")
     elif row["match"] == "REMOVED":
-        print(f"\nEndpoint {row['base']}{name} of the base policy | REMOVED | the proposed policy does not check it")
+        print(f"{title} | REMOVED | the proposed policy does not check it")
     else:
-        moved = "" if row["base"] == row["proposed"] else f", {row['proposed']} of the proposed one"
-        print(f"\nEndpoint {row['base']}{name} of the base policy{moved} | {row['review']}")
+        print(f"{title} | {row['review']}")
         show_result(row)
+
+
+def code(text):
+    return "`" + text.replace("`", "'") + "`"
+
+
+def markdown_cases(result):
+    """One table with the recorded run and the made-up cases, each in rows of its own, and what a restoration does."""
+    from http_release_gate.report import markdown_table
+
+    cases = [("Recorded run", "", result["observed"])] if "observed" in result else []
+    cases += [("Synthetic example", f" ({row['sequence']})", row) for row in result["examples"].values()]
+    cases += [
+        ("Synthetic response", f" ({row['check']}, HTTP {row['status']} for every request)", row)
+        for row in result.get("response_examples", [])
+    ]
+    rows, restored = [], []
+    for kind, detail, record in cases:
+        label = f"**{kind}**: {record['change'].replace('_', ' ').lower()}{detail}"
+        for key in ("base", "proposed"):
+            row = record[key]
+            why = ", ".join(row["violated"]) or "none"
+            if "outcome" in row:
+                why += f" (response: {row['outcome']})"
+            failures = f"{row['failures']}/{row['count']}"
+            times = [f"{row[name]:.6g} ms" for name in ("p95_ms", "p99_ms")]
+            rows.append([label if key == "base" else "", key, row["decision"], failures, *times, why])
+        if record["change"] == "NEWLY_ACCEPTED":
+            settings = record["single_restorations_that_block_this_example"]
+            what = " or only ".join(map(code, settings))
+            restored.append(
+                f"- {kind}{detail}: "
+                + (f"restoring only {what} blocks it." if what else "no single setting blocks it.")
+            )
+    if not rows:
+        return []
+    table = markdown_table(["Case", "Policy", "Decision", "Failures", "p95", "p99", "Violated"], rows)
+    return [table, "\n".join(restored)] if restored else [table]
+
+
+def markdown(result):
+    """A summary for a CI job page. The only text from a file is an endpoint's name, a limit and the name of a check."""
+    found = result["review"] == "REVIEW"
+    parts = [
+        "### Policy review: " + ("REVIEW" if found else "no relaxation found"),
+        "The proposed policy accepts something that the base policy blocks."
+        if found
+        else "The bounded search found nothing that only the proposed policy accepts.",
+    ]
+    if "check" in result:
+        parts.append(f"The recorded run is the one of the check {code(result['check'])}.")
+    elif "observed" not in result:
+        parts.append("No recorded run was compared. Every case here is made up.")
+    if "endpoints" in result:
+        others = []
+        for row in result["endpoints"]:
+            title = endpoint_title(row, " " + code(row["name"]) if "name" in row else "")
+            if row["match"] == "ADDED":
+                others.append(f"- {title}: added, nothing to compare it with.")
+            elif row["match"] == "REMOVED":
+                parts += [f"#### {title}", "Removed: the proposed policy does not check it."]
+            elif row["review"] == "REVIEW":
+                parts += [f"#### {title}", *markdown_cases(row)]
+            else:
+                others.append(f"- {title}: no relaxation found.")
+        if others:
+            parts += ["#### Other endpoints", "\n".join(others)]
+    else:
+        parts += markdown_cases(result)
+    parts.append("A bounded search can miss cases. This summary never approves a deployment.")
+    return "\n\n".join(parts)
 
 
 MISMATCH = "the evidence, the check or the count does not match the manifest; no rule was applied"
@@ -615,7 +692,9 @@ def main(argv=None):
     p.add_argument("--count", type=int, help="Expected k6 HTTP sample count (1..10000)")
     p.add_argument("--evidence", type=Path, help="k6 granular JSON output, one complete run")
     manifest_options(p)
-    p.add_argument("--json", action="store_true")
+    output = p.add_mutually_exclusive_group()
+    output.add_argument("--json", action="store_true")
+    output.add_argument("--markdown", action="store_true", help="Print a summary for a CI job page")
     args = p.parse_args(argv)
     try:
         manifest = expected_manifest(args)
@@ -640,6 +719,8 @@ def main(argv=None):
         p.error("unsupported policy, invalid manifest or invalid/incomplete evidence; review manually (see README)")
     if args.json:
         print(json.dumps(result, allow_nan=False, indent=2))
+    elif args.markdown:
+        print(markdown(result))
     else:
         print(result["review"] + " | " + result["engine"] + " | policy review only")
         if "endpoints" in result:

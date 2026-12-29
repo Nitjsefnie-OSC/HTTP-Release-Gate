@@ -528,6 +528,103 @@ Synthetic example | NEWLY_ACCEPTED | """
                 self.assertEqual((code, out), (2, ""))
                 self.assertNotIn("does not match", err)
 
+    def summary(self, *args):
+        """Exit code, standard output and standard error of a review with --markdown."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = R.main([*map(str, args), "--markdown"])
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_summary_keeps_recorded_and_synthetic_apart(self):
+        recorded = ("--count", 20, "--evidence", MEASURED)
+        main, pr, keep = (D / name for name in ("main.json", "pr.json", "keep-p99.json"))
+        code, out, _ = self.summary("k6", main, pr, *recorded)
+        self.assertEqual(code, 1)
+        self.assertIn("### Policy review: REVIEW\n", out)
+        self.assertIn(
+            "| **Recorded run**: newly accepted | base | BLOCK | 0/20 | 151.805 ms | 751.049 ms | p(99)<=400 ms |\n"
+            "|  | proposed | PASS | 0/20 | 151.805 ms | 751.049 ms | none |\n"
+            "| **Synthetic example**: newly accepted (1 × 471 ms, 19 × 100 ms) | base | BLOCK |",
+            out,
+        )
+        self.assertIn("- Recorded run: restoring only `p(99)<=400 ms` blocks it.\n", out)
+        self.assertIn("never approves a deployment", out)
+        # The summary is the one shown in the docs.
+        shown = (D.parents[1] / "docs/policy-review.md").read_text(encoding="utf-8")
+        self.assertIn("\n".join(f"> {line}".rstrip() for line in out.strip().split("\n")), shown)
+
+        code, out, _ = self.summary("k6", main, keep, *recorded)
+        self.assertEqual(code, 0)
+        self.assertIn("**Recorded run**: same decision | base | BLOCK", out)
+        self.assertIn("**Synthetic example**: newly blocked", out)
+
+    def test_summary_when_recorded_and_synthetic_disagree(self):
+        loose = self.tmp.with_name("loose.json")
+        loose.write_text(json.dumps({"thresholds": {"http_req_duration": ["p(95)<=250", "p(99)<=500"]}}))
+        base = self.tmp.with_name("base.json")
+        base.write_text(json.dumps({"thresholds": {"http_req_duration": ["p(95)<=250", "p(99)<=400"]}}))
+        code, out, _ = self.summary("k6", base, loose, "--count", 20, "--evidence", MEASURED)
+        self.assertEqual(code, 1)
+        self.assertIn("**Recorded run**: same decision", out)
+        self.assertIn("**Synthetic example**: newly accepted", out)
+
+    def test_summary_without_a_recorded_run(self):
+        main, pr = D / "main.json", D / "pr.json"
+        for proposed, status, title in ((pr, 1, "REVIEW"), (main, 0, "no relaxation found")):
+            code, out, _ = self.summary("k6", main, proposed, "--count", 20)
+            self.assertEqual(code, status)
+            self.assertIn(f"### Policy review: {title}\n", out)
+            self.assertIn("No recorded run was compared.", out)
+            self.assertNotIn("**Recorded run**", out)
+            self.assertNotRegex(out.lower(), r"\b(approved|safe)\b")
+
+    def test_no_summary_of_invalid_input(self):
+        self.tmp.write_text("PRIVATE")
+        for args in (
+            ("k6", D / "main.json", self.tmp, "--count", 20),
+            ("k6", D / "main.json", D / "pr.json", "--count", 20, "--evidence", self.tmp),
+            ("gate", D / "base.yml", self.tmp),
+            ("k6", D / "main.json", D / "pr.json", "--count", 20, "--json"),
+        ):
+            with self.subTest(args=args):
+                code, out, err = self.summary(*args)
+                self.assertEqual((code, out), (2, ""))
+                self.assertNotIn("PRIVATE", err)
+
+    def test_summary_of_several_endpoints(self):
+        code, out, _ = self.summary("gate", D / "suite.yml", D / "suite-change.yml")
+        self.assertEqual(code, 1)
+        places = [
+            out.index(text)
+            for text in (
+                "No recorded run was compared.",
+                "#### Endpoint 1 `checkout` of the base policy, 2 of the proposed one\n",
+                "- Synthetic example (1 × 401 ms, 19 × 100 ms): restoring only `p(99)<=400 ms` blocks it.",
+                "#### Endpoint 3 `search` of the base policy\n\nRemoved: the proposed policy does not check it.",
+                "- Endpoint 2 of the base policy, 1 of the proposed one: no relaxation found.",
+                "- Endpoint 3 of the proposed policy: added, nothing to compare it with.",
+            )
+        ]
+        self.assertEqual(places, sorted(places))
+        self.assertEqual(out.count("No recorded run"), 1)
+
+    def test_a_name_cannot_write_into_the_summary(self):
+        rows = [{"route": "/private", "name": "`<img src=x>` | [a](b)", "min-pct": 95}, "/b"]
+        code, out, _ = self.summary("gate", *self.suites(rows, [{**rows[0], "min-pct": 90}, "/b"]))
+        self.assertEqual(code, 1)
+        self.assertIn("#### Endpoint 1 `'<img src=x>' | [a](b)` of the base policy\n", out)
+        self.assertNotIn("private", out)
+
+    def test_summary_of_a_response_check(self):
+        code, out, _ = self.summary("gate", D / "with-key.yml", D / "without-key.yml")
+        self.assertEqual(code, 1)
+        self.assertIn("**Synthetic response**: newly accepted (require-key, HTTP 200 for every request)", out)
+        self.assertIn("| min-pct 95 (response: missing_key) |", out)
+        self.assertIn("restoring only `require-key` blocks it.", out)
+
     def test_manifest_and_check_come_together(self):
         manifest, main = str(D / "checkout.manifest.json"), str(D / "main.json")
         recorded = ["--count", "20", "--evidence", str(MEASURED)]
