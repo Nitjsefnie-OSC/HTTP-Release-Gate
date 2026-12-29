@@ -30,7 +30,7 @@ Test that last row yourself. This review exits 0 even though both release decisi
 http-release-gate review k6 "$d/main.json" "$d/keep-p99.json" --count 20 --evidence "$d/checkout.ndjson"
 ```
 
-Omit `--evidence` for synthetic examples alone. With `--json`, the optional `observed` field describes the supplied run. The `examples` field holds generated cases, at most one per direction. Each pair in `runs` gives a latency in milliseconds and its repetition count. The first `failed_prefix` requests failed. A restoration is reported only after changing one setting back and rechecking that example. It may leave other cases uncovered.
+Omit `--evidence` for synthetic examples alone. With `--json`, the optional `observed` field describes the supplied run. The `examples` field holds generated cases, at most one per direction. Each pair in `runs` gives a latency in milliseconds and its repetition count, in the order of the requests. Each pair in `failed_ranges` gives the first and the last request of a run of failures, counted from 1: `[[20, 20]]` when only the twentieth failed, `[]` when none did. `failed_prefix` counts only the failures at the start of the sequence, so it is 0 when the failures come last. A restoration is reported only after changing one setting back and rechecking that example. It may leave other cases uncovered.
 
 ## Choose the command for the decision
 
@@ -90,7 +90,7 @@ Save [granular JSON](https://grafana.com/docs/k6/latest/results-output/real-time
 http-release-gate review gate examples/policy-review/base.yml examples/policy-review/change.yml
 ```
 
-With 19 samples, one failure gives 94.74% success. With 20 samples, it gives 95%. A sample change alone can affect a decision. The search compares prefixes of a shared synthetic sequence, with adverse samples first. Here it also finds a p95 change caused by nearest rank.
+With 19 samples, one failure gives 94.74% success. With 20 samples, it gives 95%. A sample change alone can affect a decision. The search compares prefixes of a shared synthetic sequence. It places the adverse samples first and, when the sample counts differ, also last: with `min-pct: 100`, going from 20 samples to 19 hides a failure of the twentieth request. Here it also finds a p95 change caused by nearest rank.
 
 Use a single GET endpoint with unchanged port, route and effective timeout. Supported fields are name, route, timeout-ms, samples, min-pct or max-error-pct, max-p95-ms and max-p99-ms. Response assertions and multiple endpoints require manual review. The standalone archive needs PyYAML for this mode.
 

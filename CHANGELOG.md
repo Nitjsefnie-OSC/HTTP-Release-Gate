@@ -8,6 +8,7 @@ Notable changes to HTTP Release Gate.
 - Export Prometheus metrics for a YAML suite with `--config gate.yml --format prometheus`: the overall decision, and the decision, success rate and p95 of each endpoint by its position in the policy. The metrics of a single check are unchanged.
 - Add opt-in `--stop-when-impossible`: stop scheduling samples once `--min-pct` is mathematically unreachable, drain in-flight attempts, and report requested/completed/skipped counts with partial statistics. Not available with p95, p99, error-budget or baseline checks.
 - Add a [JSON Schema for `gate.yml`](docs/usage.md#editor-completion-and-validation) so editors can suggest keys and flag mistakes. Tests hold it to the parser.
+- Find sample-count changes in `review` that hide a late failure or a late slow response: when the two counts differ, the search also places the adverse samples last. JSON examples have a new `failed_ranges` field with the position of each failure. See [how to read an example](docs/policy-review.md#replay-the-same-measurements).
 
 ## [1.1.0] - 2026-12-29
 

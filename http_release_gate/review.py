@@ -205,11 +205,12 @@ def verdict(policy, values, bad):
     }
 
 
-def pair(before, after, values, bad):
+def pair(before, after, values, bad, late=False):
     # A synthetic sample-count change uses prefixes of the same ordered stream.
-    # Adverse responses come first. For measured k6 data the two counts are equal.
+    # The first `bad` responses fail, or the last ones when `late`. For measured k6 data the two counts are equal.
     def run(p):
-        return verdict(p, sorted(values[: p.count]), min(bad, p.count))
+        failed = max(0, bad - (len(values) - p.count)) if late else min(bad, p.count)
+        return verdict(p, sorted(values[: p.count]), failed)
 
     old, new = run(before), run(after)
     flip = {("BLOCK", "PASS"): "NEWLY_ACCEPTED", ("PASS", "BLOCK"): "NEWLY_BLOCKED"}
@@ -234,7 +235,19 @@ def pair(before, after, values, bad):
 
 def synthetic(before, after):
     """Find concrete, verified examples. No proof of equivalence on a miss."""
+    yield from ordered(before, after, late=False)
+    # The shorter of two prefixes holds the most adverse samples when they come first, and the fewest when they come last.
+    if before.count != after.count:
+        yield from ordered(before, after, late=True)
+
+
+def ordered(before, after, late):
+    """Sequences with the slow or failed samples together, at the start or at the end."""
     n = max(before.count, after.count)
+
+    def place(slow, fast):
+        return fast + slow if late else slow + fast
+
     policies = (before, after)
     # Look on both sides of each budget boundary using one group of slow responses.
     counts = {1, n}
@@ -254,7 +267,7 @@ def synthetic(before, after):
         for fast in (100, 0):
             candidates = set()
             for p in policies:
-                unit = sorted(([1] * slow + [0] * (n - slow))[: p.count])
+                unit = sorted(place([1] * slow, [0] * (n - slow))[: p.count])
                 for r in p.rules:
                     if r.metric == "rate":
                         continue
@@ -266,13 +279,12 @@ def synthetic(before, after):
                 (x for x in candidates if fast < x <= MAX_MS),
                 key=lambda x: (not float(x).is_integer(), x),
             ):
-                label = f"{slow} × {high:.12g} ms"
-                if slow < n:
-                    label += f", {n - slow} × {fast} ms"
-                yield [high] * slow + [fast] * (n - slow), 0, label
+                rest = [f"{n - slow} × {fast} ms"] if slow < n else []
+                label = ", ".join(place([f"{slow} × {high:.12g} ms"], rest))
+                yield place([high] * slow, [fast] * (n - slow)), 0, late, label
     for bad in sorted(k for k in errors if 0 < k <= n):
         for ms in (100, 0):
-            yield [ms] * n, bad, f"{n} × {ms} ms, first {bad} failed"
+            yield [ms] * n, bad, late, f"{n} × {ms} ms, {'last' if late else 'first'} {bad} failed"
 
 
 def review(before, after, evidence=None):
@@ -281,13 +293,15 @@ def review(before, after, evidence=None):
     if evidence is not None:
         require(before.engine == "k6" and before.count == after.count)
         results["observed"] = pair(before, after, *observations(evidence, before.count))
-    for values, bad, label in synthetic(before, after):
-        row = pair(before, after, values, bad)
+    for values, bad, late, label in synthetic(before, after):
+        row = pair(before, after, values, bad, late)
         change = row["change"]
         if change != "SAME_DECISION" and change not in results["examples"]:
             row["sequence"] = label
             row["runs"] = [[value, len(list(items))] for value, items in groupby(values)]
-            row["failed_prefix"] = bad
+            n = len(values)
+            row["failed_prefix"] = 0 if late and bad < n else bad
+            row["failed_ranges"] = [[n - bad + 1, n] if late else [1, bad]] if bad else []
             results["examples"][change] = row
             if len(results["examples"]) == 2:
                 break

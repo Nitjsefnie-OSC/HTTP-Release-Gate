@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from itertools import product
 from pathlib import Path
 
 from http_release_gate import review as R
@@ -60,6 +61,55 @@ class ReviewTests(unittest.TestCase):
     def test_one_count_change(self):
         examples = R.review(R.Policy("hrg", 19, (), 95), R.Policy("hrg", 20, (), 95))["examples"]
         self.assertEqual(examples["NEWLY_ACCEPTED"]["single_restorations_that_block_this_example"], ["samples 19"])
+
+    def test_fewer_samples_hide_a_late_failure(self):
+        old, new = R.Policy("hrg", 20, (), 100), R.Policy("hrg", 19, (), 100)
+        result = R.review(old, new)
+        self.assertEqual(result["review"], "REVIEW")
+        row = result["examples"]["NEWLY_ACCEPTED"]
+        self.assertEqual((row["base"]["failures"], row["proposed"]["failures"]), (1, 0))
+        self.assertEqual(row["single_restorations_that_block_this_example"], ["samples 20"])
+        self.assertEqual((row["failed_ranges"], row["failed_prefix"]), ([[20, 20]], 0))
+        self.assertEqual(row["sequence"], "20 × 100 ms, last 1 failed")
+        for control in (old, R.Policy("hrg", 21, (), 100)):
+            self.assertEqual(R.review(old, control)["review"], "NO_RELAXATION_FOUND")
+
+    def test_fewer_samples_hide_a_late_slow_response(self):
+        p99 = (R.Rule("p(99)", "<=", 200),)
+        old, new = R.Policy("hrg", 20, p99, 0), R.Policy("hrg", 19, p99, 0)
+        row = R.pair(old, new, [100] * 19 + [500], 0)
+        self.assertEqual(row["change"], "NEWLY_ACCEPTED")
+        self.assertEqual(row["single_restorations_that_block_this_example"], ["samples 20"])
+        result = R.review(old, new)
+        self.assertEqual(result["review"], "REVIEW")
+        row = result["examples"]["NEWLY_ACCEPTED"]
+        self.assertEqual(row["runs"], [[100, 19], [201, 1]])
+        self.assertEqual(row["failed_ranges"], [])
+        self.assertEqual(row["single_restorations_that_block_this_example"], ["samples 20"])
+        for control in (old, R.Policy("hrg", 20, (R.Rule("p(99)", "<=", 150),), 0), R.Policy("hrg", 21, p99, 0)):
+            self.assertEqual(R.review(old, control)["review"], "NO_RELAXATION_FOUND")
+
+    def test_finds_every_change_of_a_success_limit(self):
+        # Every order of up to five failures, counted here without the search and its verdict.
+        for a, b, x, y in product(range(1, 6), range(1, 6), (0, 50, 80, 100), (0, 50, 80, 100)):
+            expected = set()
+            for failed in product((0, 1), repeat=max(a, b)):
+                was, now = (100 * (n - sum(failed[:n])) >= limit * n for n, limit in ((a, x), (b, y)))
+                if was != now:
+                    expected.add("NEWLY_ACCEPTED" if now else "NEWLY_BLOCKED")
+            with self.subTest(samples=(a, b), limits=(x, y)):
+                examples = R.review(R.Policy("hrg", a, (), x), R.Policy("hrg", b, (), y))["examples"]
+                self.assertEqual(set(examples), expected)
+
+    def test_exit_status_of_a_sample_reduction(self):
+        base, head = self.tmp.with_suffix(".base.yml"), self.tmp.with_suffix(".head.yml")
+        for path, samples in ((base, 20), (head, 19)):
+            path.write_text(f"port: 8001\nendpoints:\n - route: /checkout\n   samples: {samples}\n   min-pct: 100\n")
+        for policies, code in (((base, head), 1), ((base, base), 0)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(R.main(["gate", *map(str, policies)]), code)
+            self.assertEqual("last 1 failed" in out.getvalue(), bool(code))
 
     def test_same(self):
         self.assertEqual(R.review(self.new, self.new)["examples"], {})
