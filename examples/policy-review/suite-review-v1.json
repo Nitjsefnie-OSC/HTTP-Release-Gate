@@ -27,6 +27,7 @@
           "failed_ranges": [],
           "change": "NEWLY_ACCEPTED",
           "base": {
+            "groups": [],
             "decision": "BLOCK",
             "violated": [
               "p(99)<=400 ms"
@@ -37,6 +38,7 @@
             "p99_ms": 401
           },
           "proposed": {
+            "groups": [],
             "decision": "PASS",
             "violated": [],
             "count": 20,
@@ -63,6 +65,7 @@
           "failed_ranges": [],
           "change": "NEWLY_BLOCKED",
           "base": {
+            "groups": [],
             "decision": "PASS",
             "violated": [],
             "count": 20,
@@ -71,6 +74,7 @@
             "p99_ms": 201
           },
           "proposed": {
+            "groups": [],
             "decision": "BLOCK",
             "violated": [
               "p(95)<=200 ms"

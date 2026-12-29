@@ -18,12 +18,14 @@ SCHEMA = json.loads((ROOT / "docs/policy-review-v1.schema.json").read_text(encod
 MAIN, PR, KEEP = (D / name for name in ("main.json", "pr.json", "keep-p99.json"))
 RECORDED = ("--count", 20, "--evidence", D / "checkout.ndjson")
 MANIFEST = ("--manifest", D / "checkout.manifest.json", "--check", "checkout-smoke")
+GROUPS = ("--count", 40, "--group", "checkout=20", "--group", "search=20", "--evidence", D / "groups.ndjson")
 # The command, its exit code and the changes among its synthetic cases.
 BOTH = {"NEWLY_ACCEPTED", "NEWLY_BLOCKED"}
 CASES = {
     "recorded disagreement": (("k6", MAIN, PR, *RECORDED), 1, BOTH),
     "recorded agreement": (("k6", MAIN, KEEP, *RECORDED), 0, {"NEWLY_BLOCKED"}),
     "with a manifest": (("k6", MAIN, PR, *RECORDED, *MANIFEST), 1, BOTH),
+    "groups": (("k6", D / "groups-main.json", D / "groups-pr.json", *GROUPS), 1, BOTH),
     "synthetic only": (("k6", MAIN, PR, "--count", 20), 1, BOTH),
     "no relaxation": (("k6", MAIN, MAIN, "--count", 20), 0, set()),
     "demo": (("demo",), 1, BOTH),
@@ -100,8 +102,9 @@ class ReviewSchemaTests(unittest.TestCase):
                     self.assertEqual(found["review"], row.get("review"))
                     self.assertEqual(len(new), len(old))
                     for a, b in zip(old, new):
-                        self.assertEqual([a[k] for k in ("change", "base", "proposed")],
-                                         [b[k] for k in ("change", "base", "proposed")])
+                        self.assertEqual(a["change"], b["change"])
+                        for side in ("base", "proposed"):
+                            self.assertEqual({"groups": []} | a[side], b[side])
                         self.assertEqual(a["single_restorations_that_block_this_example"], b["restorations"])
 
     def test_a_sequence_describes_every_request(self):

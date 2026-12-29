@@ -235,7 +235,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^((p\\((95|99)\\)<=?[0-9.e-]+ ms|rate<=?[0-9.e-]+|min-pct [0-9.]+)|samples [0-9]+|expect-status|expect-content-type|require-header|require-key)$"
+            "pattern": "^((group ([1-9]|10): )?(p\\((95|99)\\)<=?[0-9.e-]+ ms|rate<=?[0-9.e-]+|min-pct [0-9.]+)|samples [0-9]+|expect-status|expect-content-type|require-header|require-key)$"
           },
           "description": "Settings of the base policy. Each one, put back alone, was tested and blocks this case again. Other cases may stay uncovered. Empty when no single one does, and for every other change than NEWLY_ACCEPTED."
         }
@@ -249,7 +249,8 @@
         "count",
         "failures",
         "p95_ms",
-        "p99_ms"
+        "p99_ms",
+        "groups"
       ],
       "properties": {
         "decision": {
@@ -262,7 +263,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(p\\((95|99)\\)<=?[0-9.e-]+ ms|rate<=?[0-9.e-]+|min-pct [0-9.]+)$"
+            "pattern": "^(group ([1-9]|10): )?(p\\((95|99)\\)<=?[0-9.e-]+ ms|rate<=?[0-9.e-]+|min-pct [0-9.]+)$"
           },
           "description": "The limits that block. `rate` is a fraction of the requests, `min-pct` a percentage."
         },
@@ -287,6 +288,43 @@
           "type": "number",
           "minimum": 0,
           "maximum": 3600000
+        },
+        "groups": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "required": [
+              "count",
+              "failures",
+              "p95_ms",
+              "p99_ms"
+            ],
+            "properties": {
+              "count": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              "failures": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "p95_ms": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3600000
+              },
+              "p99_ms": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 3600000
+              }
+            },
+            "additionalProperties": false
+          },
+          "description": "The same measurements for each group of the k6 thresholds, in the order of the --group options. `group 1` in a limit is the first one. Empty without groups. A group's name is never given."
         }
       }
     },
@@ -345,7 +383,7 @@
       "unevaluatedProperties": false
     },
     "sequence": {
-      "description": "Made-up requests in order. A policy with a smaller count takes the first ones.",
+      "description": "Made-up requests in order. A policy with a smaller count takes the first ones. With groups, the requests of group 1 come first and those of no group last.",
       "$ref": "#/$defs/case",
       "type": "object",
       "required": [

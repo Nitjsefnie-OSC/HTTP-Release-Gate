@@ -82,12 +82,14 @@ class Rule:
     metric: str
     op: str
     cap: float
+    group: int | None = None  # its place among the groups of the run, None for all requests
 
     def fails(self, x):
         return x > self.cap if self.op == "<=" else x >= self.cap
 
     def label(self):
-        return f"{self.metric}{self.op}{self.cap:.13g}" + ("" if self.metric == "rate" else " ms")
+        where = "" if self.group is None else f"group {self.group}: "
+        return f"{where}{self.metric}{self.op}{self.cap:.13g}" + ("" if self.metric == "rate" else " ms")
 
 
 @dataclass(frozen=True)
@@ -97,32 +99,51 @@ class Policy:
     rules: tuple
     minimum: int | None = None
     checks: dict | None = None
+    groups: tuple = ()  # the number of requests of each group
 
 
 # The response checks of a native policy: the setting, and what a policy without it wants.
 CHECKS = {"expect-status": (200,), "expect-content-type": None, "require-header": None, "require-key": None}
 
 
-def k6(config, count):
-    """A whitelist of static global thresholds. Do not guess the effective JS options."""
+NAME = r"[A-Za-z0-9._-]{1,64}"
+
+
+def named_groups(options, count):
+    """The groups of --group NAME=COUNT, in the order given. A report has their numbers, never a name."""
+    groups = {}
+    for option in options or ():
+        match = re.fullmatch(rf"({NAME})=([0-9]{{1,5}})", option)
+        require(match and match[1] not in groups and int(match[2]) > 0)
+        groups[match[1]] = int(match[2])
+    require(len(groups) <= 10 and (not groups or sum(groups.values()) <= count))
+    return groups
+
+
+def k6(config, count, groups=None):
+    """A whitelist of static thresholds, for all requests or one group. Do not guess the effective JS options."""
+    groups = groups or {}
     require(type(count) is int and 1 <= count <= 10000)
     require(set(config) == {"thresholds"})
     ts = config["thresholds"]
-    require(type(ts) is dict and set(ts) <= set(POINTS))
+    require(type(ts) is dict)
     rules = {}
-    for key, items in ts.items():
+    for selector, items in ts.items():
+        match = re.fullmatch(rf"({'|'.join(POINTS)})(?:\{{name:({NAME})\}})?", selector)
+        require(match and (match[2] is None or match[2] in groups))
+        key, group = match[1], None if match[2] is None else list(groups).index(match[2]) + 1
         require(type(items) is list and 1 <= len(items) <= 2)
         for expr in items:
             require(type(expr) is str and len(expr) <= 64)
             match = re.fullmatch(r"(p\(95\)|p\(99\)|rate)\s*(<=|<)\s*([0-9]{1,7}(?:\.[0-9]{1,6})?)", expr.strip())
             require(match)
             metric, op, token = match.groups()
-            require((metric == "rate") == (key == FAILED) and metric not in rules)
+            require((metric == "rate") == (key == FAILED) and (metric, group) not in rules)
             cap = float(token)
             require(0 <= cap <= (1 if metric == "rate" else MAX_MS))
             require(cap > 0 or op == "<=")
-            rules[metric] = Rule(metric, op, cap)
-    return Policy("k6", count, tuple(rules.values()))
+            rules[metric, group] = Rule(metric, op, cap, group)
+    return Policy("k6", count, tuple(rules.values()), groups=tuple(groups.values()))
 
 
 def load_native(path):
@@ -210,8 +231,11 @@ def verified(f, manifest):
     return io.BytesIO(raw)
 
 
-def observations(path, n, manifest=None):
-    """Consume a bounded set of matching k6 HTTP points. Never print raw evidence."""
+def observations(path, n, manifest=None, groups=None):
+    """Consume a bounded set of matching k6 HTTP points. Never print raw evidence.
+
+    Returns the durations and the number of failures: of all requests, then the same for each of `groups`.
+    """
     metrics, points = set(), {key: {} for key in POINTS}
     size, known = 0, {}
     with open(path, "rb") as f:
@@ -257,7 +281,12 @@ def observations(path, n, manifest=None):
             require(identity not in points[key])
             points[key][identity] = val
     require(len(points[DURATION]) == n and points[DURATION].keys() == points[FAILED].keys())
-    return list(points[DURATION].values()), int(sum(points[FAILED].values()))
+    parts = []
+    for name, expected in (groups or {}).items():
+        members = [identity for identity in points[DURATION] if ("name", name) in identity[1]]
+        require(len(members) == expected)
+        parts.append(([points[DURATION][i] for i in members], int(sum(points[FAILED][i] for i in members))))
+    return list(points[DURATION].values()), int(sum(points[FAILED].values())), parts
 
 
 def percentile(values, rank, engine):
@@ -269,32 +298,40 @@ def percentile(values, rank, engine):
     return values[a] + (values[math.ceil(i)] - values[a]) * (i - a)
 
 
-def verdict(policy, values, bad):
-    require(len(values) == policy.count and 0 <= bad <= policy.count)
-    metrics = {
+def statistics(policy, values, bad):
+    return {
         "p(95)": percentile(values, 95, policy.engine),
         "p(99)": percentile(values, 99, policy.engine),
-        "rate": bad / policy.count,
+        "rate": bad / len(values),
     }
-    reasons = [r.label() for r in policy.rules if r.fails(metrics[r.metric])]
+
+
+def verdict(policy, values, bad, groups=()):
+    """`values` are sorted. `groups` has the values and the failures of each group, which `values` and `bad` include."""
+    require(len(values) == policy.count and 0 <= bad <= policy.count)
+    require(tuple(len(part) for part, _ in groups) == policy.groups)
+    metrics = {None: statistics(policy, values, bad)}
+    for i, (part, failed) in enumerate(groups, 1):
+        metrics[i] = statistics(policy, sorted(part), failed)
+    reasons = [r.label() for r in policy.rules if r.fails(metrics[r.group][r.metric])]
     if policy.minimum is not None and 100 * (policy.count - bad) < policy.minimum * policy.count:
         reasons.append(f"min-pct {policy.minimum}")
-    return {
-        "decision": "BLOCK" if reasons else "PASS",
-        "violated": reasons,
-        "count": policy.count,
-        "failures": bad,
-        "p95_ms": metrics["p(95)"],
-        "p99_ms": metrics["p(99)"],
-    }
+    rows = [
+        {"count": count, "failures": failed, "p95_ms": m["p(95)"], "p99_ms": m["p(99)"]}
+        for m, count, failed in zip(
+            metrics.values(), (policy.count, *policy.groups), (bad, *(failed for _, failed in groups))
+        )
+    ]
+    result = {"decision": "BLOCK" if reasons else "PASS", "violated": reasons} | rows[0]
+    return result | {"groups": rows[1:]} if groups else result
 
 
-def pair(before, after, values, bad, late=False):
+def pair(before, after, values, bad, late=False, groups=()):
     # A synthetic sample-count change uses prefixes of the same ordered stream.
     # The first `bad` responses fail, or the last ones when `late`. For measured k6 data the two counts are equal.
     def run(p):
         failed = max(0, bad - (len(values) - p.count)) if late else min(bad, p.count)
-        return verdict(p, sorted(values[: p.count]), failed)
+        return verdict(p, sorted(values[: p.count]), failed, groups)
 
     old, new = run(before), run(after)
     flip = {("BLOCK", "PASS"): "NEWLY_ACCEPTED", ("PASS", "BLOCK"): "NEWLY_BLOCKED"}
@@ -302,7 +339,7 @@ def pair(before, after, values, bad, late=False):
     # Re-test with one base condition at a time. Keep every other PR setting.
     if old["decision"] == "BLOCK" and new["decision"] == "PASS":
         for r in before.rules:
-            other = tuple(t for t in after.rules if t.metric != r.metric)
+            other = tuple(t for t in after.rules if (t.metric, t.group) != (r.metric, r.group))
             if run(replace(after, rules=other + (r,)))["decision"] == "BLOCK":
                 isolated.append(r.label())
         if before.minimum is not None and run(replace(after, minimum=before.minimum))["decision"] == "BLOCK":
@@ -369,6 +406,61 @@ def ordered(before, after, late):
     for bad in sorted(k for k in errors if 0 < k <= n):
         for ms in (100, 0):
             yield [ms] * n, bad, late, f"{n} × {ms} ms, {'last' if late else 'first'} {bad} failed"
+
+
+def grouped(before, after):
+    """Whole runs of policies with groups: the values and the number of failures of each group, then of the other requests.
+
+    In each part the failed or slow requests come first.
+    """
+    sizes = (*before.groups, before.count - sum(before.groups))
+
+    def limits(policy, group, count):
+        # The search looks only at the limits. It counts the requests of this group alone.
+        return Policy("k6", count, tuple(r for r in policy.rules if r.group == group))
+
+    for i, size in enumerate(sizes[:-1]):
+        for values, bad, _, _ in ordered(limits(before, i + 1, size), limits(after, i + 1, size), late=False):
+            for ms in (100, 0):
+                yield [(values, bad) if j == i else ([ms] * n, 0) for j, n in enumerate(sizes)]
+    every = [(i, k) for i, n in enumerate(sizes) for k in range(n)]
+    # Limits of all requests: fill the parts one after the other from each in turn, then all of them evenly.
+    orders = [every[start:] + every[:start] for start in (every.index((i, 0)) for i, n in enumerate(sizes) if n)]
+    orders.append(sorted(every, key=lambda place: (place[1], place[0])))
+    for values, bad, _, _ in ordered(limits(before, None, before.count), limits(after, None, before.count), late=False):
+        for order in orders:
+            parts = [[] for _ in sizes]
+            for (i, _), value in zip(order, values):
+                parts[i].append(value)
+            failed = [i for i, _ in order[:bad]]
+            yield [(part, failed.count(i)) for i, part in enumerate(parts)]
+
+
+def group_examples(before, after):
+    """At most one example for each direction, as `examples` has them. The requests are in the order of the groups."""
+    found = {}
+    for parts in grouped(before, after):
+        values = [value for part, _ in parts for value in part]
+        row = pair(before, after, values, sum(bad for _, bad in parts), groups=parts[:-1])
+        if row["change"] == "SAME_DECISION" or row["change"] in found:
+            continue
+        labels, ranges, start = [], [], 1
+        for i, (part, bad) in enumerate(parts, 1):
+            if part:
+                runs = ", ".join(f"{len(list(items))} × {value:.12g} ms" for value, items in groupby(part))
+                where = "others" if i == len(parts) else f"group {i}"
+                labels.append(f"{where}: {runs}" + (f", first {bad} failed" if bad else ""))
+            if bad:
+                ranges.append([start, start + bad - 1])
+            start += len(part)
+        row["sequence"] = "; ".join(labels)
+        row["runs"] = [[value, len(list(items))] for value, items in groupby(values)]
+        row["failed_prefix"] = ranges[0][1] if ranges and ranges[0][0] == 1 else 0
+        row["failed_ranges"] = ranges
+        found[row["change"]] = row
+        if len(found) == 2:
+            break
+    return found
 
 
 class Canned:
@@ -458,15 +550,18 @@ def response_examples(before, after):
                 break
 
 
-def review(before, after, evidence=None, manifest=None):
-    require(before.engine == after.engine)
+def review(before, after, evidence=None, manifest=None, groups=None):
+    require(before.engine == after.engine and before.groups == after.groups)
     results = {"engine": before.engine, "examples": {}}
     if evidence is not None:
         require(before.engine == "k6" and before.count == after.count)
         if manifest is not None:
             results["check"] = manifest["check"]
-        results["observed"] = pair(before, after, *observations(evidence, before.count, manifest))
-    for values, bad, late, label in synthetic(before, after):
+        values, bad, parts = observations(evidence, before.count, manifest, groups)
+        results["observed"] = pair(before, after, values, bad, groups=parts)
+    if before.groups:
+        results["examples"] = group_examples(before, after)
+    for values, bad, late, label in () if before.groups else synthetic(before, after):
         row = pair(before, after, values, bad, late)
         change = row["change"]
         if change != "SAME_DECISION" and change not in results["examples"]:
@@ -517,6 +612,8 @@ def show(record):
             f"p95 {row['p95_ms']:.6g} ms | p99 {row['p99_ms']:.6g} ms | violated: {why}"
         )
 
+    for i, row in enumerate(record["base"].get("groups", []), 1):
+        print(f"  group {i}: {row['failures']}/{row['count']} failures | p95 {row['p95_ms']:.6g} ms | p99 {row['p99_ms']:.6g} ms")
     for setting in record["single_restorations_that_block_this_example"]:
         print(f"  Restore only {setting} → BLOCK for this example.")
 
@@ -579,6 +676,9 @@ def markdown_cases(result):
             failures = f"{row['failures']}/{row['count']}"
             times = [f"{row[name]:.6g} ms" for name in ("p95_ms", "p99_ms")]
             rows.append([label if key == "base" else "", key, row["decision"], failures, *times, why])
+        for i, row in enumerate(record["base"].get("groups", []), 1):
+            times = [f"{row[name]:.6g} ms" for name in ("p95_ms", "p99_ms")]
+            rows.append(["", f"group {i}", "", f"{row['failures']}/{row['count']}", *times, ""])
         if record["change"] == "NEWLY_ACCEPTED":
             settings = record["single_restorations_that_block_this_example"]
             what = " or only ".join(map(code, settings))
@@ -628,8 +728,8 @@ def markdown(result):
 def case(row):
     return {
         "change": row["change"],
-        "base": row["base"],
-        "proposed": row["proposed"],
+        "base": {"groups": []} | row["base"],
+        "proposed": {"groups": []} | row["proposed"],
         "restorations": row["single_restorations_that_block_this_example"],
     }
 
@@ -685,6 +785,16 @@ def manifest_options(parser):
     parser.add_argument("--check", metavar="ID", help="The check that the manifest has to name")
 
 
+def group_option(parser):
+    parser.add_argument(
+        "--group",
+        action="append",
+        metavar="NAME=COUNT",
+        help="A group that a threshold selects by its tag, such as http_req_duration{name:NAME}, and its number of "
+        "requests (repeatable)",
+    )
+
+
 def expected_manifest(args):
     require((args.manifest is None) == (args.check is None))
     if args.manifest is None:
@@ -700,16 +810,18 @@ def evaluate(argv):
     p.add_argument("policy", type=Path)
     p.add_argument("--count", type=int, required=True)
     p.add_argument("--evidence", type=Path, required=True)
+    group_option(p)
     manifest_options(p)
     p.add_argument("--junit", type=Path, help="Create a new JUnit XML report")
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
     try:
-        policy = k6(read_config(args.policy), args.count)
+        groups = named_groups(args.group, args.count)
+        policy = k6(read_config(args.policy), args.count, groups)
         require(policy.rules)
         manifest = expected_manifest(args)
-        values, bad = observations(args.evidence, args.count, manifest)
-        result = verdict(policy, sorted(values), bad)
+        values, bad, parts = observations(args.evidence, args.count, manifest, groups)
+        result = verdict(policy, sorted(values), bad, parts)
         blocked = result["decision"] == "BLOCK"
         result["failure_rate"] = bad / policy.count
         if manifest is not None:
@@ -746,6 +858,7 @@ def main(argv=None):
     p.add_argument("policies", nargs="*", type=Path)
     p.add_argument("--count", type=int, help="Expected k6 HTTP sample count (1..10000)")
     p.add_argument("--evidence", type=Path, help="k6 granular JSON output, one complete run")
+    group_option(p)
     manifest_options(p)
     output = p.add_mutually_exclusive_group()
     output.add_argument("--json", action="store_true")
@@ -755,6 +868,8 @@ def main(argv=None):
     entry = {"base": 1, "proposed": 1}
     try:
         manifest = expected_manifest(args)
+        require(args.mode == "k6" or not args.group)
+        groups = None
         if args.mode == "demo":
             require(not args.policies and args.evidence is None and args.count is None)
             old = k6({"thresholds": {DURATION: ["p(95)<=250", "p(99)<=400"], FAILED: ["rate<0.05"]}}, 20)
@@ -766,9 +881,10 @@ def main(argv=None):
             matches = native_suite(*args.policies)
             entry, result = matches[0][0], review_suite(matches)
         else:
-            old, new = [k6(read_config(file), args.count) for file in args.policies]
+            groups = named_groups(args.group, args.count)
+            old, new = [k6(read_config(file), args.count, groups) for file in args.policies]
         if args.mode != "gate":
-            result = review(old, new, args.evidence, manifest)
+            result = review(old, new, args.evidence, manifest, groups)
     except ImportError:
         p.error("gate mode needs the HTTP Release Gate package with YAML support")
     except Mismatch:

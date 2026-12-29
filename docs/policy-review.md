@@ -82,8 +82,36 @@ Save [granular JSON](https://grafana.com/docs/k6/latest/results-output/real-time
 - The reader accepts uncompressed newline-delimited Metric and Point records, up to 32 MiB total and 64 KiB per line. Policy files are limited to 64 KiB. Supply an independently known count of 1–10,000 HTTP requests, including failures. Each duration needs exactly one failure point with matching timestamp and tags. Duplicate identities, missing declarations, unmatched points and count mismatches are errors. Other metrics do not enter the decision.
 - A run at these limits (10,000 samples, nine tags on each point, 29.6 MiB) was read in 0.55 s with 3 MiB of memory for the data, and evaluated in under 1 ms: median of nine trials, CPython 3.13.18 on Linux x86_64. Memory grows with the number of different tag sets, to 18 MiB when every request has its own. Repeat it from a source checkout with `python tools/benchmark_evidence.py`.
 - The failure flag comes from k6, including its expected-response configuration. Duration uses k6's recorded time and interpolated percentiles. A local native gate times the work attempt and uses nearest rank. The two measurements are not interchangeable.
-- Exclude summary exports, tagged rules, custom metrics and dynamic thresholds. Keep the same request definitions and failure semantics across policies. Use trusted, completed artifacts. A matching count cannot authenticate a run or detect every truncation. Keep raw files private because they can contain URLs and tags.
+- One tag can select the requests of a threshold: see [thresholds for one group of requests](#thresholds-for-one-group-of-requests).
+- Exclude summary exports, other tagged rules, custom metrics and dynamic thresholds. Keep the same request definitions and failure semantics across policies. Use trusted, completed artifacts. A matching count cannot authenticate a run or detect every truncation. Keep raw files private because they can contain URLs and tags.
 - In CI, pin the CLI separately from the PR, read the base policy from a trusted revision and pass proposed policy data only. Preserve exit 2 as a failed job. Check the original k6 run status independently.
+
+### Thresholds for one group of requests
+
+A slow checkout can disappear in the p95 of all requests. This [k6 run](../examples/policy-review/groups.ndjson) has 20 fast requests of `search` and 20 of `checkout`, two of which take 500 ms. The base policy limits the checkout, the proposed one drops the selector:
+
+```sh
+http-release-gate review k6 "$d/groups-main.json" "$d/groups-pr.json" --count 40 --group checkout=20 --evidence "$d/groups.ndjson"
+```
+
+```text
+REVIEW | k6 | policy review only
+Recorded data | NEWLY_ACCEPTED
+  base     BLOCK | 0/40 failures | p95 120.784 ms | p99 500.566 ms | violated: group 1: p(95)<=250 ms
+  proposed PASS  | 0/40 failures | p95 120.784 ms | p99 500.566 ms | violated: none
+  group 1: 0/20 failures | p95 500.541 ms | p99 500.575 ms
+  Restore only group 1: p(95)<=250 ms → BLOCK for this example.
+...
+```
+
+k6 v2.4.0 wrote the run and came to the same percentiles and verdicts.
+
+- **Selector:** `http_req_duration{name:checkout}` and `http_req_failed{name:checkout}`, with up to 64 letters, digits, `.`, `_` and `-` as the value. Set that name in the k6 script with the [`name` tag](https://grafana.com/docs/k6/latest/using-k6/http-requests/#url-grouping). Another tag, several tags, spaces and URLs exit 2, and so do other kinds of metric. Review those by hand.
+- **`--group NAME=COUNT`** gives the number of requests of that group that the test was meant to send, for up to 10 groups. `--count` stays the total. A policy that selects a group without this option, a missing group or another number of requests exits 2. k6 itself passes a threshold that matched no request.
+- **A request with another name** belongs to no group. It counts for the thresholds without a selector alone, as does each request of a group too.
+- **One decision for the whole run:** a policy blocks when any of its thresholds fails. Synthetic cases describe the whole run, so a removed limit of a group is no finding where another limit still blocks the same case.
+- **A report never has the name of a group.** `group 1` is the first `--group` option. With `--json`, each decision has the measurements of the groups in `groups`, and the requests in `runs` are in the order of the groups, with those of no group last.
+- The limits for the file, a line and the number of requests are the same, and they bound the memory as before. `evaluate` takes the same options.
 
 ### Tie the evidence to its run
 
@@ -243,6 +271,7 @@ The [output of this command](../examples/policy-review/review-v1.json) and that 
 - **`recorded`** is the supplied run under both policies, also when they decide the same. It is `null` without `--evidence`.
 - **`synthetic`** holds made-up cases that the policies decide differently. A `sequence` gives the requests in order and which of them fail. A `response` names the check that differs. The list is `[]` when the bounded search found nothing.
 - **`restorations`** are settings that were put back alone and tested again: each blocks that case.
+- **`groups`** in a decision has the measurements of each [k6 group](#thresholds-for-one-group-of-requests), and is `[]` without groups.
 - **Units:** names that end in `_ms` are milliseconds. A limit is text with its unit, such as `p(99)<=400 ms`. `rate` is a fraction of the requests and `min-pct` a percentage.
 - **A removed or added endpoint** is not compared, so it has no cases. Its missing position is `null`, and so is the `review` of an added one.
 - **`authorizes_deployment` is always `false`.** `NO_RELAXATION_FOUND` means that a bounded search found nothing. Never use it to approve a release.

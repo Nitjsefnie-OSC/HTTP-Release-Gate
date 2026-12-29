@@ -72,7 +72,7 @@ def main(argv=None):
         file = Path(folder, "evidence.ndjson")
         file.write_text("".join(evidence(args.samples, args.tags)), encoding="utf-8")
         size = file.stat().st_size / 2**20
-        values, failed = review.observations(file, args.samples)
+        values, failed, _ = review.observations(file, args.samples)
         policy = review.k6(POLICY, args.samples)
         parts = {
             "parse": measure(lambda: review.observations(file, args.samples), args.trials),

@@ -36,7 +36,7 @@ class EvidenceLimitTests(unittest.TestCase):
         self.assertGreater(file.stat().st_size, 0.9 * R.MAX_EVIDENCE)
         tracemalloc.start()
         try:
-            values, failed = R.observations(file, SAMPLES)
+            values, failed, _ = R.observations(file, SAMPLES)
             peak = tracemalloc.get_traced_memory()[1]
         finally:
             tracemalloc.stop()
