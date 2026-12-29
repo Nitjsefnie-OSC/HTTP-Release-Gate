@@ -1,0 +1,77 @@
+name: OSC kind role
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: '40-character SHA to run on'
+        required: true
+        type: string
+      nodes:
+        description: 'JSON list of {image, kubectl}'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  kubernetes-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ${{ fromJSON(inputs.nodes) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - run: git rev-parse HEAD
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376
+        with:
+          cluster_name: release-check-ci
+          wait: 120s
+          node_image: ${{ matrix.node.image }}
+          kubectl_version: ${{ matrix.node.kubectl }}
+      - run: kubectl --context kind-release-check-ci version
+      - name: Start the isolated products pod
+        run: |
+          set -eu
+          kubectl --context kind-release-check-ci create namespace release-check-ci
+          kubectl --context kind-release-check-ci -n release-check-ci create configmap products --from-file=tools/ci_service.py
+          kubectl --context kind-release-check-ci apply -f tests/kind/deployment.yaml
+      - name: The step of the changed workflow, as it is written there
+        run: |
+          python -m pip install -q PyYAML
+          python - <<'P'
+          import yaml
+          job = yaml.safe_load(open(".github/workflows/release-reliability-tests.yml"))["jobs"]["kubernetes-gate"]
+          open("/tmp/sign-in.sh", "w").write(next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Sign in")))
+          P
+          bash /tmp/sign-in.sh
+      - run: python tests/kind/verify.py
+      - name: Take one verb away at a time
+        run: |
+          cat > /tmp/verbs.py <<'P'
+          import subprocess, sys, time, yaml
+          A = ["kubectl", "--context=kind-release-check-ci", "-n", "release-check-ci"]
+          role = yaml.safe_load(subprocess.run([*A, "get", "role", "http-release-gate", "-o", "yaml"], check=True, capture_output=True, text=True).stdout)
+          def put(rules):
+              subprocess.run([*A, "patch", "role", "http-release-gate", "--type=json", "-p", yaml.safe_dump([{"op": "replace", "path": "/rules", "value": rules}], default_flow_style=True, width=9999)], check=True, stdout=subprocess.DEVNULL)
+              time.sleep(3)
+          def run():
+              p = subprocess.run([sys.executable, "examples/check_deployment.py", "--context", "http-release-gate", "--namespace", "release-check-ci", "--deployment", "products", "--container-port", "18887", "--require-key", "products"], capture_output=True, text=True, check=False)
+              return p.returncode, " | ".join(p.stderr.strip().splitlines()[-3:])
+          rules = role["rules"]
+          print("PROBE all verbs", *run(), flush=True)
+          for i, rule in enumerate(rules):
+              for verb in rule["verbs"]:
+                  less = [dict(r, verbs=[v for v in r["verbs"] if v != verb]) if j == i else r for j, r in enumerate(rules)]
+                  put([r for r in less if r["verbs"]])
+                  print("PROBE without", verb, rule["resources"][0], *run(), flush=True)
+          put(rules)
+          print("PROBE all verbs again", *run(), flush=True)
+          P
+          python /tmp/verbs.py
