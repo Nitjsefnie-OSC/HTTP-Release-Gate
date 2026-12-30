@@ -1,0 +1,79 @@
+name: OSC Grafana panel
+on:
+  workflow_dispatch:
+    inputs:
+      target_ref:
+        description: '40-character SHA to run on'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  panel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ inputs.target_ref }}
+          persist-credentials: false
+      - run: git rev-parse HEAD
+      - run: docker compose -f monitoring/example/compose.yml up -d
+      - run: python3 -m venv /tmp/v && /tmp/v/bin/pip install -q playwright
+      - name: Wait for the data, then look at both targets
+        run: |
+          mkdir -p /tmp/shots
+          cat > /tmp/shot.py <<'P'
+          import json, time, urllib.request
+          from playwright.sync_api import sync_playwright
+          base = "http://localhost:3000"
+          for _ in range(60):
+              try:
+                  urllib.request.urlopen(base + "/api/dashboards/uid/release-check-ci", timeout=5).read()
+                  break
+              except Exception as error:
+                  last = error
+                  time.sleep(2)
+          else:
+              raise SystemExit(f"no dashboard: {last}")
+          time.sleep(45)
+          bad = []
+          with sync_playwright() as p:
+              browser = p.chromium.launch(channel="chrome")
+              for target in ("limit", "no-limit"):
+                  page = browser.new_page(viewport={"width": 1280, "height": 1100})
+                  answers = []
+                  page.on("response", lambda r: answers.append((r.status, r.url, r.text())) if "/api/ds/query" in r.url else None)
+                  page.goto(f"{base}/d/release-check-ci?var-target={target}&from=now-5m&to=now", wait_until="networkidle")
+                  time.sleep(5)
+                  page.screenshot(path=f"/tmp/shots/{target}-page.png", full_page=True)
+                  panel = page.locator('section[data-testid="data-testid Panel header p95 and its limit"]')
+                  print(target, "panels found:", panel.count(), "address:", page.url)
+                  if panel.count() == 1:
+                      panel.scroll_into_view_if_needed()
+                      time.sleep(3)
+                      panel.screenshot(path=f"/tmp/shots/{target}.png")
+                      text = panel.inner_text()
+                      print(target, "panel text:", repr(text))
+                      if ("Limit" in text) != (target == "limit") or "Measured p95" not in text:
+                          bad.append(target)
+                  else:
+                      bad.append(target)
+                  for status, url, body in answers:
+                      for ref, result in json.loads(body).get("results", {}).items():
+                          for frame in result.get("frames", []):
+                              values = frame["data"]["values"]
+                              print(target, status, ref, frame["schema"].get("name"), "last value:", values[-1][-1:] if values else [])
+                          if result.get("error"):
+                              print(target, status, ref, "error:", result["error"])
+              browser.close()
+          raise SystemExit(f"wrong: {bad}" if bad else 0)
+          P
+          /tmp/v/bin/python /tmp/shot.py
+      - if: always()
+        run: docker compose -f monitoring/example/compose.yml logs --no-color | tail -n 60
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: shots
+          path: /tmp/shots
