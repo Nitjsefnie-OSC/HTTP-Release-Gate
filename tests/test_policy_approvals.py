@@ -20,7 +20,7 @@ from tools import policy_approvals as P
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = yaml.safe_load((ROOT / "examples/github-policy-approvals.yml").read_text(encoding="utf-8"))
 A, B, C = 11, 12, 13
-OLD, HEAD, TIP = "a" * 40, "b" * 40, "c" * 40
+OLD, HEAD, TIP, FORK = "a" * 40, "b" * 40, "c" * 40, "f" * 40
 
 
 def policy(**settings):
@@ -43,6 +43,18 @@ class GitHub(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_GET(self):
+        state = self.server.state
+        state["compared"].append((self.headers["Authorization"], self.path))
+        self.answer(state["status"], {"merge_base_commit": {"sha": FORK}})
+
+    def answer(self, status, content):
+        body = json.dumps(content).encode()
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_POST(self):
         state = self.server.state
         call = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
@@ -61,11 +73,7 @@ class GitHub(BaseHTTPRequestHandler):
         else:
             branch = {"name": "main", "target": {"oid": TIP}}
             answer = {"databaseId": 1001, "defaultBranchRef": branch, "pullRequest": state["pull"]}
-        body = json.dumps({"data": {"repository": answer}} | state["extra"]).encode()
-        self.send_response(state["status"])
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        self.answer(state["status"], {"data": {"repository": answer}} | state["extra"])
 
 
 class PolicyApprovals(unittest.TestCase):
@@ -78,6 +86,7 @@ class PolicyApprovals(unittest.TestCase):
         self.addCleanup(self.server.shutdown)
         self.state = self.server.state = {
             "asked": [],
+            "compared": [],
             "status": 200,
             "extra": {},
             "blob": {},
@@ -88,6 +97,7 @@ class PolicyApprovals(unittest.TestCase):
             "comments": [],
             "files": {
                 f"{TIP}:gate.yml": policy(**{"max-p99-ms": 400, "max-error-pct": 1}),
+                f"{FORK}:gate.yml": policy(**{"max-p99-ms": 400, "max-error-pct": 1}),
                 f"{HEAD}:gate.yml": policy(**{"max-error-pct": 5}),
                 f"{TIP}:.github/policy-reviewers.yml": f"reviewers:\n  - {A} # alice\n  - {B}\n",
             },
@@ -95,6 +105,7 @@ class PolicyApprovals(unittest.TestCase):
         self.env = {
             "GITHUB_REPOSITORY": "example/shop",
             "GITHUB_TOKEN": "made-up",
+            "GITHUB_API_URL": f"http://127.0.0.1:{self.server.server_port}",
             "GITHUB_GRAPHQL_URL": f"http://127.0.0.1:{self.server.server_port}/graphql",
             "PULL_REQUEST": "42",
         }
@@ -154,6 +165,24 @@ class PolicyApprovals(unittest.TestCase):
         self.assertIn("### Policy decisions: no findings\n", text)
         self.assertNotIn("/policy approve", text)
 
+    def test_a_branch_that_is_behind_undoes_nothing(self):
+        files = self.state["files"]
+        for old in (policy(**{"max-p99-ms": 900}), None):
+            files[f"{FORK}:gate.yml"] = files[f"{HEAD}:gate.yml"] = old
+            self.assertEqual(self.findings()[1], [])
+        self.assertEqual(
+            set(self.state["compared"]),
+            {("Bearer made-up", f"/repos/example/shop/compare/{TIP}...{HEAD}?per_page=1&page=2")},
+        )
+
+        # Both sides changed the policy: only the change of the pull request is a finding.
+        text = "port: 1\nendpoints:\n- max-p99-ms: {}\n  route: /private\n  name: private-name\n  max-error-pct: {}\n"
+        for oid, limits in {FORK: (900, 1), TIP: (400, 1), HEAD: (900, 5)}.items():
+            files[f"{oid}:gate.yml"] = text.format(*limits)
+        text, rows = self.findings()
+        self.assertEqual(len(rows), 1)
+        self.assertIn("| 1 → 1 | error-budget: looser | 1 | 5 | PENDING |", text)
+
     def test_without_every_fact_there_is_no_state(self):
         pull, files, many = self.state["pull"], self.state["files"], [comment(i, C, "text") for i in range(1, 5)]
         list_of_reviewers = f"{TIP}:.github/policy-reviewers.yml"
@@ -169,6 +198,7 @@ class PolicyApprovals(unittest.TestCase):
             "a binary file": {"blob": {"isBinary": True}},
             "a large file": {"blob": {"byteSize": 65537}},
             "no policy in the head commit": {"files": files | {f"{HEAD}:gate.yml": None}},
+            "a conflict with the default branch": {"files": files | {f"{FORK}:gate.yml": policy()}},
             "an invalid policy": {"files": files | {f"{HEAD}:gate.yml": "port: private\n"}},
             "no list of reviewers": {"files": files | {list_of_reviewers: None}},
             "an empty list": {"files": files | {list_of_reviewers: "reviewers: []\n"}},
