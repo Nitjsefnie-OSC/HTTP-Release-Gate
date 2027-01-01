@@ -1,6 +1,7 @@
 """The layer around the decisions, against a made-up GitHub API on loopback, and the steps of both example workflows."""
 
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -37,7 +38,7 @@ def commit(oid, author, committer=None):
 
 
 def comment(identity, author, body, edited=None, kind="User", created="2026-12-29T00:00:00Z"):
-    who = author and {"__typename": kind, "databaseId": author}
+    who = author and {"__typename": kind, "login": f"user-{author}", "databaseId": author}
     times = {"createdAt": created, "lastEditedAt": edited}
     return {"fullDatabaseId": str(identity), **times, "body": body, "author": who}
 
@@ -50,6 +51,11 @@ class GitHub(BaseHTTPRequestHandler):
 
     def do_GET(self):
         state = self.server.state
+        if member := re.fullmatch("/repos/example/shop/collaborators/user-([0-9]+)/permission", self.path):
+            user = int(member[1])
+            state["members"].append(user)
+            answer = {"permission": "write", "user": {"id": user}} | state["access"].get(user, {})
+            return self.answer(answer.pop("code", 200), answer)
         state["compared"].append((self.headers["Authorization"], self.path))
         self.answer(state["status"], {"merge_base_commit": {"sha": FORK}})
 
@@ -77,7 +83,7 @@ class GitHub(BaseHTTPRequestHandler):
             answer = {"pullRequest": answer | {"headRefOid": state["moved"] if start else state["head"]}}
         else:
             branch = {"name": "main", "target": {"oid": TIP}}
-            answer = {"databaseId": 1001, "defaultBranchRef": branch, "pullRequest": state["pull"]}
+            answer = {"databaseId": state["repository"], "defaultBranchRef": branch, "pullRequest": state["pull"]}
         self.answer(state["status"], {"data": {"repository": answer}} | state["extra"])
 
 
@@ -92,6 +98,9 @@ class PolicyApprovals(unittest.TestCase):
         self.state = self.server.state = {
             "asked": [],
             "compared": [],
+            "members": [],
+            "access": {},
+            "repository": 1001,
             "status": 200,
             "extra": {},
             "blob": {},
@@ -385,6 +394,53 @@ class PolicyApprovals(unittest.TestCase):
         with mock.patch.dict(self.state["files"], {rules: guardrails.format(1)}):
             self.assertEqual(self.status()[0]["state"], "failure")
             self.assertNotIn("guardrails", self.findings()[0])
+
+    def test_teams_decide_for_two_repositories_with_one_file(self):
+        raw = (ROOT / "examples/policy-review/reviewers.yml").read_text(encoding="utf-8")
+        self.state["files"][f"{TIP}:.github/policy-reviewers.yml"] = raw
+        shop = [identity for identity, _ in self.findings()[1]]
+        self.state["comments"] = [
+            comment(1, 11, f"/policy approve {shop[0]}"),
+            comment(2, 12, f"/policy approve {shop[1]}"),
+            comment(3, 21, f"/policy approve {shop[1]}"),
+            comment(4, 14, f"/policy approve {shop[1]}"),  # In no team.
+            comment(5, 22, "Looks good"),
+            comment(7, None, f"/policy approve {shop[1]}"),
+            comment(8, 23, f"/policy approve {shop[1]}", kind="Bot"),
+        ]
+        text, rows = self.findings()
+        self.assertEqual([state for _, state in rows], ["APPROVED", "PENDING"])
+        self.assertIn("| APPROVED | 11 | - | payments 1 of 1 |", text)
+        self.assertIn("| PENDING | 12, 21 | - | payments 1 of 1, reliability 1 of 2 |", text)
+        self.assertIn(f"\nReviewer rules of the default branch: SHA-256 `{hashlib.sha256(raw.encode()).hexdigest()}`.\n", text)
+        self.assertEqual(self.state["members"], [11, 12, 21])  # One request for each member who approved.
+        self.assertEqual(self.status()[0]["state"], "pending")
+
+        self.state["comments"].append(comment(6, 22, f"/policy approve {shop[1]}"))
+        self.assertEqual(self.status()[0]["state"], "success")
+        for permission, state in {"admin": "success", "read": "pending", "none": "pending"}.items():
+            with self.subTest(permission), mock.patch.dict(self.state, access={22: {"permission": permission}}):
+                self.assertEqual(self.status()[0]["state"], state)
+        for name, answer in {
+            "the login is somebody else's now": {"user": {"id": 99}},
+            "an error": {"code": 404},
+            "an unknown permission": {"permission": "private"},
+            "no permission": {"permission": None},
+            "no user": {"user": None},
+        }.items():
+            with self.subTest(name), mock.patch.dict(self.state, access={22: answer}):
+                status, _, err = self.status()
+                self.assertEqual(status, {})
+                self.assertNotIn("private", err)
+
+        # The other repository has the same file and the same change, and none of these approvals.
+        self.state["repository"] = 1002
+        text, rows = self.findings()
+        self.assertEqual([state for _, state in rows], ["PENDING", "PENDING"])
+        self.assertIn("Ignored commands: 5 not eligible, 2 stale or unknown.", text)
+        self.assertFalse({identity for identity, _ in rows} & {*shop})
+        self.state["repository"] = 1003
+        self.assertEqual(self.status()[2], "No state: the reviewer rules do not name this repository\n")
 
     def test_without_every_fact_there_is_no_state(self):
         pull, files, many = self.state["pull"], self.state["files"], [comment(i, C, "text") for i in range(1, 5)]

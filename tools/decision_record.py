@@ -85,8 +85,8 @@ def outdated(entries):
 
 
 def history(saved):
-    """The last entry of each kind in a record: the commands and the validity by comment, and every finding ID."""
-    commands, validity, known, latest = {}, {}, set(), None
+    """The last entry of each kind in a record, the commands and the validity by comment, and every finding ID."""
+    commands, validity, known, latest, rules = {}, {}, set(), None, None
     require(saved["schema_version"] == 1 and saved["kind"] == "policy-decisions", "this is no record of decisions")
     for position, entry in enumerate(saved["entries"], 1):
         require(entry["entry"] == position and number(entry["run"]), "the entries of the record are not complete")
@@ -102,6 +102,8 @@ def history(saved):
                     "a finding in the record has the ID of another one",
                 )
                 known.add(row["id"])
+        elif entry["type"] == "RULES":
+            rules = entry["reviewers_sha256"]
         elif entry["type"] == "COMMAND":
             commands[number(entry["comment_id"])] = entry
         else:
@@ -109,7 +111,7 @@ def history(saved):
             require(entry["comment_id"] in commands, "the record has the validity of no command")
             validity[entry["comment_id"]] = entry
     require(set(commands) == set(validity), "the record has a command without its validity")
-    return commands, validity, known, latest
+    return commands, validity, known, latest, rules
 
 
 def record(run, saved=None, start="EMPTY", **facts):
@@ -128,7 +130,7 @@ def record(run, saved=None, start="EMPTY", **facts):
         first = {"entry": 1, "run": number(run), "type": "START", "history": start}
         saved = {"schema_version": 1, "kind": "policy-decisions", "entries": [first]} | place
     require(all(saved[name] == place[name] for name in place), "the record is about another pull request")
-    commands, validity, known, latest = history(saved)
+    commands, validity, known, latest, rules = history(saved)
     entries = list(saved["entries"])
 
     def add(kind, **values):
@@ -138,6 +140,9 @@ def record(run, saved=None, start="EMPTY", **facts):
     if latest != [binding[name] for name in ROUND]:
         rows = [{name: row[name] for name in RULE} for row in result["findings"]]
         add("FINDINGS", **{name: binding[name] for name in ROUND}, findings=rows)
+    digest = facts["teams"]["sha256"] if facts.get("teams") else None
+    if digest != rules:
+        add("RULES", reviewers_sha256=digest)
     comments = {comment["id"]: comment for comment in facts["comments"]}
     found = {command["comment_id"]: command for command in found}
     kept = []

@@ -5,8 +5,9 @@ GITHUB_REPOSITORY, GITHUB_TOKEN and PULL_REQUEST in the environment. It reads th
 the list of reviewers through GitHub's API, never from a checkout, and prints Markdown. The rules are in
 finding_decisions.py. With `--record FILE` and GITHUB_RUN_ID it also continues the record in that file, or starts one
 when there is no file: see decision_record.py. With `--status FILE` it writes the commit status for a required check
-(#174) and holds the policy to guardrails.yml too. Exit 0 means that the state was worked out, whatever it is; exit 2
-that there is none.
+(#174) and holds the policy to guardrails.yml too. The list of reviewers can have teams and the number of approvals that
+each finding needs (#175): see reviewer_rules.py. Exit 0 means that the state was worked out, whatever it is; exit 2 that
+there is none.
 """
 
 import argparse
@@ -15,12 +16,13 @@ import os
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 from http_release_gate.suite import read_yaml
-from tools import decision_record
-from tools.finding_decisions import MAX_COMMENTS, MAX_POLICY, decide, require
+from tools import decision_record, reviewer_rules
+from tools.finding_decisions import COMMAND, MAX_COMMENTS, MAX_POLICY, decide, require
 
 POLICY, REVIEWERS = "gate.yml", ".github/policy-reviewers.yml"
 GUARDRAILS, EXCEPTIONS = "guardrails.yml", "exceptions.yml"
@@ -44,7 +46,7 @@ COMMITS = PAGE.replace("NODES", "commits(first: 100, after: $after)").replace(
 COMMENTS = PAGE.replace("NODES", "comments(first: 100, after: $after)").replace(
     "FIELDS",
     "fullDatabaseId createdAt lastEditedAt body "
-    "author { __typename ... on User { databaseId } ... on Bot { databaseId } }",
+    "author { __typename login ... on User { databaseId } ... on Bot { databaseId } }",
 )
 
 
@@ -92,11 +94,16 @@ def content(commit, path, required=True):
     return blob["text"].encode()
 
 
+def rest(path):
+    """What the REST API says about the repository."""
+    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+    return fetch(f"{api}/repos/{os.environ['GITHUB_REPOSITORY']}/{path}")
+
+
 def merged(tip, head, base):
     """The policy that a merge leaves: a branch that is behind does not undo what the default branch changed since."""
-    api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     # The second page leaves out the list of changed files.
-    compared = fetch(f"{api}/repos/{os.environ['GITHUB_REPOSITORY']}/compare/{tip}...{head}?per_page=1&page=2")
+    compared = rest(f"compare/{tip}...{head}?per_page=1&page=2")
     common = content(compared["merge_base_commit"]["sha"], POLICY, required=False) or b""
     # A branch from before the first policy has none.
     proposed = content(head, POLICY, required=bool(common)) or b""
@@ -154,13 +161,35 @@ def hold(tip, proposed):
     return json.loads(report("guardrails", files, *options))["review"]
 
 
-def reviewers(raw):
+def reviewers(raw, repository_id):
+    """The numeric user IDs of all reviewers, and the rules of their teams when the file has some."""
     with tempfile.TemporaryDirectory() as work:
         Path(work, "reviewers.yml").write_bytes(raw)
         listed = read_yaml(Path(work, "reviewers.yml"))
+    if type(listed) is dict and "version" in listed:
+        teams = reviewer_rules.read(listed, raw, repository_id)
+        return sorted({member for members in teams["members"].values() for member in members}), teams
     require(type(listed) is dict and set(listed) == {"reviewers"}, "the list of reviewers needs the key reviewers")
     require(type(listed["reviewers"]) is list and listed["reviewers"], "the list of reviewers is empty")
-    return listed["reviewers"]
+    return listed["reviewers"], None
+
+
+def without_access(comments, listed):
+    """The reviewers who approved something and can no longer write to the repository. One request for each of them."""
+    logins, found = {}, []
+    for comment in comments:
+        author = comment["author"] or {}
+        command = COMMAND.fullmatch(comment["body"].split("\n", 1)[0].removesuffix("\r"))
+        if command and command[1] == "approve" and author.get("__typename") == "User" and account(author) in listed:
+            logins[account(author)] = author["login"]
+    for user, login in logins.items():
+        answer = rest(f"collaborators/{urllib.parse.quote(login, safe='')}/permission")
+        # A login can change hands.
+        require(answer["user"]["id"] == user, "GitHub's API answered about another account")
+        require(answer["permission"] in ("admin", "write", "read", "none"), "GitHub's API gave an unknown permission")
+        if answer["permission"] not in ("admin", "write"):
+            found.append(user)
+    return found
 
 
 def collect(number, guarded=False):
@@ -175,6 +204,9 @@ def collect(number, guarded=False):
     proposed = merged(tip, head, base)
     commits = [node["commit"] for node in pages(COMMITS, number, head, 10000)]
     comments = pages(COMMENTS, number, head, MAX_COMMENTS)
+    listed, teams = reviewers(content(tip, REVIEWERS), repository["databaseId"])
+    if teams is not None:
+        teams["no_access"] = without_access(comments, listed)
     facts = {
         "repository_id": repository["databaseId"],
         "pull_request": {"number": number, "head_sha": head, "author_id": account(pull["author"])},
@@ -185,7 +217,8 @@ def collect(number, guarded=False):
         ],
         "base_policy": base,
         "report": review(base, proposed),
-        "reviewers": reviewers(content(tip, REVIEWERS)),
+        "reviewers": listed,
+        "teams": teams,
         "comments": [
             {
                 "id": int(comment["fullDatabaseId"]),
@@ -214,18 +247,21 @@ def value(limit):
 
 
 def markdown(result, notes=()):
-    """IDs, positions, names of rules, limits, states and user IDs. No route, name of an endpoint or comment."""
+    """IDs, positions, names of rules and teams, limits, states and user IDs. No route, endpoint name or comment."""
     lines = [f"{TITLE}{result['result'].replace('_', ' ').lower()}", ""]
     lines += [f"For commit {result['head_sha']}.", ""]
     if result["findings"]:
-        lines.append("| Finding | Endpoint | Rule | Base | Proposed | State | Approved by | Rejected by |")
-        lines.append("| --- | --- | --- | --- | --- | --- | --- | --- |")
+        teams = ["Teams"] if "needs" in result["findings"][0] else []
+        head = ["Finding", "Endpoint", "Rule", "Base", "Proposed", "State", "Approved by", "Rejected by", *teams]
+        lines += [f"| {' | '.join(head)} |", f"|{' --- |' * len(head)}"]
         for finding in result["findings"]:
             sides = [str(finding[side] or "-") for side in ("base_position", "proposed_position")]
             people = [", ".join(map(str, finding[who])) or "-" for who in ("approved_by", "rejected_by")]
             rule = f"{finding['check'] or 'endpoint'}: {finding['result'].replace('_', ' ').lower()}"
             limits = [value(finding["base"]), value(finding["proposed"])]
-            cells = [f"`{finding['id']}`", " → ".join(sides), rule, *limits, finding["state"], *people]
+            counts = [f"{row['team']} {row['approved']} of {row['needed']}" for row in finding.get("needs", ())]
+            needs = [", ".join(counts)] if counts else []
+            cells = [f"`{finding['id']}`", " → ".join(sides), rule, *limits, finding["state"], *people, *needs]
             lines.append(f"| {' | '.join(cells)} |")
         lines += ["", "To decide, a reviewer writes a comment whose first line is `/policy approve ID`,"]
         lines += ["`/policy reject ID` or `/policy revoke ID`. A new commit asks again.", ""]
@@ -263,6 +299,8 @@ def main(argv):
             result, made = decision_record.record(int(os.environ["GITHUB_RUN_ID"]), saved, start, **facts)
             args.record.write_bytes(decision_record.dump(made))
             notes += decision_record.notes(made)
+        if facts["teams"] is not None:
+            notes.append(f"Reviewer rules of the default branch: SHA-256 `{facts['teams']['sha256']}`.")
         if guardrails is not None:
             changed = " No approval changes that." if guardrails == "VIOLATION" else ""
             notes.append(f"{GUARDRAILS} of the default branch: {guardrails.lower()}.{changed}")
