@@ -8,6 +8,47 @@ The reference follows the source branch; use the [v1.1.0 reference](https://gith
 
 Run `http-release-gate review demo` to see a policy change that both tightens and weakens a gate. Exit 1 is expected. Use `evaluate` for an offline release decision on one recorded run. See [supported inputs, controls and exit codes](policy-review.md). Use `review history` to [replay a policy on earlier releases](policy-review.md#replay-a-policy-on-earlier-releases) and `review mutations` to [find limits that your runs do not test](policy-review.md#find-limits-that-your-runs-do-not-test). `review coverage` lists the [expected checks that a policy does not configure](policy-review.md#compare-a-policy-with-an-inventory), and `review environments` shows [where the policies of several environments differ](policy-review.md#compare-the-policies-of-several-environments). `review guardrails` holds a policy to [minimum requirements from a trusted file](policy-review.md#hold-a-policy-to-trusted-guardrails), with [exceptions for a limited time](policy-review.md#exceptions-for-a-limited-time). `audit` [records a saved review with the digests of its files](policy-review.md#keep-a-record-of-a-review). Other governance features are [roadmap proposals](../ROADMAP.md#planned-feature-backlog), not available commands.
 
+## Reconcile two reports offline
+
+Use `http-release-gate reconcile JSON JUNIT` to check agreement between two saved
+native suite reports produced by `--config gate.yml --format json --junit gate.xml`.
+Each endpoint must have an explicit, unique, non-sensitive name: 1–64 ASCII
+letters, digits, periods, underscores or hyphens, starting with a letter or digit.
+The name `readiness` and positional `endpoint-N` names (where N is digits) are
+reserved. Neither array order nor an unnamed endpoint establishes identity.
+This command does not accept `json-v1`, single checks, multi-suite JUnit files,
+or arbitrary third-party XML formats. It does not change either serializer.
+
+```sh
+http-release-gate reconcile examples/report-reconciliation/suite-block.json examples/report-reconciliation/reordered-block.xml
+# Exit 0: both reports agree on BLOCK.
+http-release-gate reconcile examples/report-reconciliation/suite-block.json examples/report-reconciliation/missing-failure.xml
+# Exit 1: the failing endpoint was dropped.
+```
+
+The anonymous example is based on a loopback suite with one passing and one
+failing endpoint; sample timings and port were normalized. The XML test cases
+are deliberately reordered, then the failing case is removed without changing
+the declared JUnit counts.
+
+- **0**: reports agree, including two BLOCK verdicts. This does **not** mean
+  the release passed or that evidence is trusted.
+- **1**: comparable reports disagree on identities, case statuses, counts or
+  overall verdict. Duplicate JUnit cases are identified separately from missing
+  cases; repeated cases still count toward the actual XML testcase count.
+- **2**: invalid or unsupported input, including duplicate JSON fields or
+  endpoint IDs, malformed XML, ambiguous structures, unsafe identities or
+  inputs outside the resource limits.
+
+Each UTF-8 input is limited to 64 KiB and 20 endpoint cases, plus at most one
+readiness case. The command rejects DTD/entity declarations and never makes
+network requests or writes files. If readiness failed, the endpoint decisions
+in JSON are BLOCK with no measurements; JUnit must record one failed readiness
+case and the endpoints as skipped. The comparison counts testcases, not HTTP
+samples. It compares the declared gate verdict even in report-only mode,
+without re-evaluating policy, provenance, or deployment approval. Diagnostics
+show validated anonymous IDs and counts, not request data or error bodies.
+
 ## Generate a policy
 
 Run `http-release-gate init` in a terminal for guided setup. For noninteractive setup, supply the options directly.

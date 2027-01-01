@@ -621,7 +621,7 @@ def build_parser() -> argparse.ArgumentParser:
                                      epilog="Use review to compare policies offline, evaluate to check saved k6 data, "
                                      "audit to record what a review examined, "
                                      "init to generate YAML, --validate-config FILE to validate "
-                                            "offline, or compare BASELINE CANDIDATE for saved reports.")
+                                            "offline, or compare BASELINE CANDIDATE for saved reports, or reconcile JSON JUNIT.")
     parser.add_argument("--version", action="version", version=f"http-release-gate {VERSION}")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--config", metavar="YAML", help="check a list of local GET endpoints")
@@ -725,6 +725,9 @@ def _emit_single_output(args: argparse.Namespace, parser: argparse.ArgumentParse
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["reconcile"]:
+        from .reconcile import main as reconcile
+        return reconcile(argv[1:])
     if argv[:1] == ["compare"]:
         return compare_files(argv[1:])
     if argv[:1] in (["review"], ["evaluate"]):

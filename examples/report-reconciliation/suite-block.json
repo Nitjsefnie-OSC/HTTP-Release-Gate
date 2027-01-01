@@ -1,0 +1,52 @@
+{
+  "decision": "block",
+  "endpoints": [
+    {
+      "decision": "pass",
+      "durations_ms": [
+        1.0
+      ],
+      "error_pct": 0.0,
+      "explanation": "The candidate met all configured limits.",
+      "failures": [],
+      "latency_exceeded": false,
+      "max_p95_ms": null,
+      "minimum_pct": 95,
+      "name": "good",
+      "outcomes": {
+        "ok": 1
+      },
+      "p95_ms": 1.0,
+      "port": 8000,
+      "ready": "skipped",
+      "samples": 1,
+      "success_pct": 100.0
+    },
+    {
+      "decision": "block",
+      "durations_ms": [
+        1.0
+      ],
+      "error_pct": 100.0,
+      "explanation": "Success was 0%, below the required 95%. 1/1 requests: Unexpected HTTP 503. Check the route and expected status.",
+      "failures": [
+        {
+          "outcome": "http_503",
+          "request": 1
+        }
+      ],
+      "latency_exceeded": false,
+      "max_p95_ms": null,
+      "minimum_pct": 95,
+      "name": "bad",
+      "outcomes": {
+        "http_503": 1
+      },
+      "p95_ms": 1.0,
+      "port": 8000,
+      "ready": "skipped",
+      "samples": 1,
+      "success_pct": 0.0
+    }
+  ]
+}
