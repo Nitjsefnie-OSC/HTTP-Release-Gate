@@ -259,10 +259,10 @@ class PolicyApprovals(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIn("| 1 → 1 | error-budget: looser | 1 | 5 | PENDING |", text)
 
-    def status(self):
+    def status(self, *options):
         """The lines of the commit status, and the published text. An earlier file is not left behind."""
         with tempfile.TemporaryDirectory() as work:
-            code, text, err = self.run_tool("--status", file := Path(work, "status"))
+            code, text, err = self.run_tool("--status", file := Path(work, "status"), *options)
             self.assertEqual(code, 2 if err else 0)
             self.assertEqual(file.exists(), code == 0)
             lines = file.read_text().splitlines() if code == 0 else []
@@ -298,6 +298,29 @@ class PolicyApprovals(unittest.TestCase):
         tighter = policy(**{"max-p99-ms": 300, "max-error-pct": 1})
         with mock.patch.dict(self.state, files=files | {f"{TIP}:gate.yml": tighter, f"{FORK}:gate.yml": tighter}):
             self.assertEqual(self.status()[0]["state"], "pending")
+
+    def test_a_removed_rejection_waits_for_a_fresh_decision(self):
+        one, two = [identity for identity, _ in self.findings()[1]]
+        approved = [comment(1, A, f"/policy approve {one}"), comment(2, A, f"/policy approve {two}")]
+        rejected, late = comment(3, B, f"/policy reject {two}"), "2026-12-30T00:00:00Z"
+        for name, left in {
+            "deleted": [],
+            "edited to a text": [comment(3, B, "never mind", late)],
+            "edited to another command": [comment(3, B, f"/policy reject {'0' * 32}", late)],
+            "edited to an approval": [comment(3, B, f"/policy approve {two}", late)],
+        }.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as work:
+                record, fresh = ("--record", Path(work, "record.json")), comment(4, A, f"/policy approve {two}")
+                for run, (comments, state) in enumerate((
+                    (approved, "success"),
+                    ([*approved, rejected], "failure"),
+                    ([*approved, comment(3, B, f"/policy reject {two}\nwith a reason", late)], "failure"),
+                    ([*approved, *left], "pending"),
+                    ([*approved, *left], "pending"),  # It stays so in later runs.
+                    ([*approved, *left, fresh], "success"),
+                ), 1):
+                    self.env["GITHUB_RUN_ID"], self.state["comments"] = str(run), comments
+                    self.assertEqual(self.status(*record)[0]["state"], state)
 
     def test_a_policy_that_is_not_weaker_is_a_success(self):
         for name, settings in {"unchanged": (400, 1), "stricter": (300, 0)}.items():
@@ -335,6 +358,28 @@ class PolicyApprovals(unittest.TestCase):
                     self.assertEqual(status["description"] == broken, state == "failure")
                     self.assertIn(f"\nguardrails.yml of the default branch: {text}", published)
                     self.assertNotIn("private", published)
+        # An exception covers its own violation alone, and decides no finding.
+        both = guardrails.format(1) + "    max-p99-ms: 400\n"
+        approved, other = self.state["comments"]
+        for name, trusted, comments, state in (
+            ("another violation", both, [approved, other], "failure"),
+            ("a pending finding", guardrails.format(1), [approved], "pending"),
+            ("a rejected finding", guardrails.format(1), [approved, comment(2, B, f"/policy reject {two}")], "failure"),
+        ):
+            files = {rules: trusted, excepted: exceptions.format(9999)}
+            with self.subTest(name), mock.patch.dict(self.state["files"], files), mock.patch.dict(self.state, comments=comments):
+                status = self.status()[0]
+                self.assertEqual((status["state"], status["description"] == broken), (state, trusted == both))
+        # What cannot be compared is no violation, but no result.
+        key = {"require-key": "items"}
+        files = {
+            f"{TIP}:gate.yml": policy(**key),
+            f"{FORK}:gate.yml": policy(**key),
+            f"{HEAD}:gate.yml": policy(**key, **{"min-items": 1}),
+            rules: "version: 1\nendpoints:\n  - route: /private\n    require-key: items\n    expect-type: array\n",
+        }
+        with mock.patch.dict(self.state["files"], files):
+            self.assertEqual(self.status(), ({}, "", "No state: review guardrails cannot compare the files\n"))
         # A violation is a failure also while a finding is pending, and the files are read for a status only.
         self.state["comments"] = []
         with mock.patch.dict(self.state["files"], {rules: guardrails.format(1)}):
@@ -394,7 +439,7 @@ class Workflow(unittest.TestCase):
                 "NAME": "policy-decisions-42",
                 "PULL_REQUEST": "42",
                 "TEXT": "",
-            } | dict(given)
+            } | self.workflow.get("env", {}) | dict(given)
             run = subprocess.run(
                 ["bash", "-e", "-c", step],
                 check=False,
@@ -518,11 +563,53 @@ esac"""
         self.assertNotEqual(self.run_step("start", "Block the merge until there is a result", gh="exit 1")[0], 0)
 
     def test_the_status_goes_to_the_commit_that_was_judged(self):
-        given = {"STATE": "success", "SHA": OLD, "DESCRIPTION": "$(id) 2 approved", "DECIDED": "true"}
+        given = {"STATE": "pending", "SHA": OLD, "DESCRIPTION": "$(id) 2 approved", "DECIDED": "true"}
         path, fields = self.written(*self.run_step("publish", "Set the status", given, gh=self.gh))
         self.assertEqual(path, f"repos/example/shop/statuses/{OLD}")
-        self.assertEqual((fields["context"], fields["state"]), ("policy-decisions", "success"))
+        self.assertEqual((fields["context"], fields["state"]), ("policy-decisions", "pending"))
         self.assertEqual(fields["description"], "$(id) 2 approved")
+
+    @unittest.skipUnless(shutil.which("jq"), "the filters need jq")
+    def test_a_slow_run_reports_no_success_over_a_newer_command(self):
+        def made(identity, body, updated="2027-01-01T00:00:00Z", kind="User"):
+            return {"id": identity, "updated_at": updated, "body": body, "user": {"type": kind}}
+
+        # Stands in for `gh`: the comments of this moment for a read, and the fields of a status.
+        gh = f"""case "$*" in
+"api --paginate repos/example/shop/issues/42/comments?per_page=100 --jq "*) printf '%s' "$COMMENTS" | jq -r "$5" ;;
+{self.gh.split(chr(10), 1)[1]}"""
+        before = [made(1, "/policy approve 1"), made(2, "text"), made(3, "/policy revoke 2")]
+
+        def noted(comments):
+            code, _, output, _ = self.run_step("decide", "Note the commands", {"COMMENTS": json.dumps(comments)}, gh=gh)
+            self.assertEqual(code, 0)
+            return output.removeprefix("commands=").removesuffix("\n")
+
+        given = {"STATE": "success", "SHA": OLD, "DESCRIPTION": "2 approved", "DECIDED": "true", "NOTED": noted(before)}
+        for name, now, state in (
+            ("nothing", before, "success"),
+            ("a text", [*before, made(4, "thanks")], "success"),
+            ("a result", [*before, made(4, "/policy reject 1", kind="Bot")], "success"),
+            ("a rejection", [*before, made(4, "/policy reject 1")], "pending"),
+            ("an edit to a rejection", [made(1, "/policy reject 1", "2027-01-01T00:00:09Z"), *before[1:]], "pending"),
+            ("an edit to a text", [made(1, "text", "2027-01-01T00:00:09Z"), *before[1:]], "pending"),
+            ("a deletion", before[1:], "pending"),
+        ):
+            with self.subTest(name):
+                path, fields = self.written(*self.run_step("publish", "Set the status", given | {"COMMENTS": json.dumps(now)}, gh=gh))
+                self.assertEqual((path, fields["state"]), (f"repos/example/shop/statuses/{OLD}", state))
+                self.assertEqual(fields["description"] == "2 approved", state == "success")
+        # Another state blocks anyway, and without the comments there is no success: the status stays pending.
+        for state in ("pending", "failure"):
+            out = self.run_step("publish", "Set the status", given | {"STATE": state, "COMMENTS": "[]"}, gh=gh)
+            self.assertEqual(self.written(*out)[1]["state"], state)
+        code, out, *_ = self.run_step("publish", "Set the status", given | {"COMMENTS": "no JSON"}, gh=gh)
+        self.assertEqual((code != 0, out), (True, ""))
+        self.assertNotEqual(self.run_step("decide", "Note the commands", gh="exit 1")[0], 0)
+        # They are noted before they are read, and two runs for one pull request never overlap.
+        names = [step.get("name") for step in self.workflow["jobs"]["decide"]["steps"]]
+        self.assertLess(names.index("Note the commands"), names.index("Decide"))
+        self.assertNotIn("cancel-in-progress", self.workflow["concurrency"])
 
     def test_without_a_decision_of_this_attempt_the_status_is_an_error(self):
         # A failed job can have outputs, and so has an earlier attempt when somebody runs the last job alone again.

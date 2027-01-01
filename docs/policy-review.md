@@ -697,13 +697,13 @@ Each command gets a new comment with the state of all findings, for the commit t
 - **What is compared:** `gate.yml` of the default branch with the one that a merge of the pull request leaves. A branch that is behind gets no finding for what the default branch changed since.
 - **Who counts:** a user in the list who did not open the pull request and wrote none of its commits. Bots never count.
 - **A new commit ends every decision,** and so does a change of `gate.yml` on the default branch: the IDs are new, and an old one belongs to no finding.
-- **An edited comment** never approves. An edited `reject` still blocks.
+- **An edited comment** never approves. An edited `reject` still blocks as long as its first line is that command.
 - **No state:** a closed pull request, one into another branch, a policy that `review gate` cannot compare or that has a merge conflict, or an incomplete answer of the API. The job fails and the comment says that no finding counts as approved.
 
 What it does not do:
 
 - It is no required check and approves no deployment. A pull request with a pending finding can be merged, unless you [require the decisions](#require-the-decisions-before-a-merge).
-- A deleted `reject` blocks no longer, but it does not bring back an approval that it had overruled: see [the record](#keep-a-record-of-the-decisions).
+- A `reject` that was deleted or edited away blocks no longer, but it does not bring back an approval that it had overruled: see [the record](#keep-a-record-of-the-decisions).
 - It reads comments of the conversation only, not reviews or comments on lines of the diff.
 
 The [proposal](proposals/finding-approvals-172.md) has the trust boundary and each rule.
@@ -756,7 +756,7 @@ The workflow above only reports. [This one](../examples/github-policy-required.y
 | Status | When |
 | --- | --- |
 | `success` | No weakened rule, so an unchanged or stricter policy too, or every finding is approved |
-| `pending` | A finding waits for a reviewer, or a run is under way |
+| `pending` | A finding waits for a reviewer, also after its rejection was deleted or edited away, or a run is under way or waiting |
 | `failure` | A finding is rejected, or [`guardrails.yml`](#hold-a-policy-to-trusted-guardrails) of the default branch is violated. No approval of a finding changes a violation, only an active [exception](#exceptions-for-a-limited-time) does. |
 | `error` | No result: a policy, a guardrail or the list of reviewers is missing or invalid, the policies cannot be compared or have a merge conflict, or GitHub's answer was incomplete |
 
@@ -766,7 +766,7 @@ The workflow above only reports. [This one](../examples/github-policy-required.y
 4. Add a [ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) for the default branch with **Require status checks to pass**, the check `policy-decisions` and **Require branches to be up to date before merging**. Without the last one, a pull request keeps its `success` after a limit, a guardrail or a reviewer changed on the default branch.
 5. Have changes of `.github/workflows`, the list of reviewers, `guardrails.yml` and `exceptions.yml` approved with [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
 
-**When it runs:** a new or reopened pull request, a new commit, a new base branch, and every `/policy` command, also an edited or deleted one. Each run sets `pending` before it reads anything, so one that dies or is canceled leaves the merge blocked. The result belongs to the commit that was judged. A new commit starts without a status.
+**When it runs:** a new or reopened pull request, a new commit, a new base branch, and every `/policy` command, also an edited or deleted one. Each run sets `pending` before it reads anything, so one that dies or is canceled leaves the merge blocked. Runs for one pull request go one after another. Before one reports `success`, it looks for commands that were written, edited or deleted since it read them, and leaves the status `pending` for the next run if there are any. The result belongs to the commit that was judged. A new commit starts without a status.
 
 **Who can set the status.** GitHub lets everybody with write access set any commit status, also from a workflow in their own branch. With the `GITHUB_TOKEN` of the example, the check stops pull requests from forks and mistakes, but not a colleague who forges it. Use a GitHub App of your own against that:
 
