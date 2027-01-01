@@ -1,0 +1,54 @@
+name: Review a k6 policy change on signed evidence
+# Applies the old and the new k6 thresholds to one run that github-signed-load-test.yml measured and signed. Nothing is
+# compared unless that workflow signed it. No traffic, no secrets, no approval of a deployment.
+on:
+  pull_request:
+    paths: [policy/k6.json]
+permissions:
+  contents: read
+  actions: read # To download the signed run.
+jobs:
+  signed-policy-review:
+    runs-on: ubuntu-latest # It has the GitHub CLI, which checks the signature.
+    timeout-minutes: 5
+    env:
+      RUN: ${{ vars.K6_SIGNED_RUN }} # The ID of the run of load-test.yml to use.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0 # The base commit has to be there.
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: signed-checkout
+          path: ${{ runner.temp }}/signed
+          run-id: ${{ env.RUN }}
+          github-token: ${{ github.token }}
+      - name: Install a fixed release
+        run: python3 -m pip install --no-input http-release-gate==1.2.0 # The first one with --attestation.
+      - name: Check the signature and review the change
+        env:
+          PROPOSED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          # On pull_request the checkout is the merge: HEAD^1 is the base and HEAD is what the merge leaves.
+          test "$(git rev-parse HEAD^2)" = "$PROPOSED" || exit 2
+          # Who may sign, and with which keys, is read from the base: a pull request must not choose that.
+          for file in producer.yml trusted_root.jsonl k6.json; do
+            git show "HEAD^1:policy/$file" > "$RUNNER_TEMP/$file" || exit 2
+          done
+          git show "HEAD:policy/k6.json" > "$RUNNER_TEMP/proposed.json" || exit 2
+          cd "$RUNNER_TEMP"
+          status=0
+          http-release-gate review k6 k6.json proposed.json --count 20 --check checkout-smoke \
+            --evidence signed/checkout.ndjson --manifest signed/checkout.manifest.json \
+            --attestation signed/checkout.sigstore.json --trusted-root trusted_root.jsonl \
+            --producer producer.yml --producer-run "$RUN" --markdown > summary.md || status=$?
+          if [ ! -s summary.md ]; then
+            echo "### Policy review: not possible. Review this change by hand." > summary.md
+          fi
+          cat summary.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status" # 1 is a finding for a reviewer, 2 a signature, a run or an input that does not hold.

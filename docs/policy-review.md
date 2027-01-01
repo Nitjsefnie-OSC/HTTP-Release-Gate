@@ -171,7 +171,7 @@ workflow: .github/workflows/load-test.yml
 ref: refs/heads/main
 ```
 
-- **Install the [GitHub CLI](https://cli.github.com/)** (`gh`, tried with 2.108.0) in that job and pin its version. It checks the signature, without a network and without your token. The Python package gets no new dependency.
+- **Install the [GitHub CLI](https://cli.github.com/)** (`gh`, tried with 2.108.0) in that job and pin its version, or use the one of a runner hosted by GitHub. It checks the signature, without a network and without your token. The Python package gets no new dependency.
 - **`--attestation`** is the bundle that `actions/attest` wrote or `gh attestation download` fetched. Keep its ending, `.json` or `.jsonl`.
 - **`--trusted-root`** is the output of `gh attestation trusted-root`. Make it yourself and keep it, like `producer.yml`, in the trusted revision. Never take either file from the pull request. New evidence fails after GitHub has changed its keys, until you make the file again.
 - **The three options belong together**, and need `--manifest`. A job that wants signed evidence passes them in its trusted workflow, so that a pull request cannot leave them out.
@@ -182,6 +182,25 @@ ref: refs/heads/main
 With `--json`, `provenance` is `VERIFIED` with the repository, workflow, ref, run and commit, or `NOT_REQUESTED` for a manifest without these options.
 
 **A valid signature says who wrote the manifest. It approves nothing.** It does not say that the workflow measured the right service, and everyone who can change that workflow on the named ref can sign. Protect the branch, and let the job run no code of a pull request between the test and the signature. A public repository signs into a public log, which keeps the names of the repository and the workflow, the commit and the digest of the manifest for good, but not the evidence. The [design](proposals/signed-evidence-163.md) has the reasons.
+
+Try it on [this sample](../examples/policy-review/signed/), 20 requests that k6 v2.4.0 sent to a made-up service on the same runner. The first command exits 0. The second asks for another run and exits 2:
+
+```sh
+s=examples/policy-review/signed
+signed="--count 20 --evidence $s/checkout.ndjson --manifest $s/checkout.manifest.json --check checkout-smoke
+  --attestation $s/checkout.sigstore.json --trusted-root $s/trusted_root.jsonl --producer $s/producer.yml"
+http-release-gate evaluate examples/policy-review/main.json $signed --producer-run 53197699765
+http-release-gate evaluate examples/policy-review/main.json $signed --producer-run 4711
+```
+
+CI repeats this without a network, also with changed files, another signer and another trust root. A contributor's fork signed the sample, as `producer.yml` says. To sign one yourself, copy `load-test.js` to the root of your repository and run the first workflow below.
+
+#### Two workflows for it
+
+1. [One](../examples/github-signed-load-test.yml) runs k6 on the default branch and signs the manifest in a job of its own. Save it as `.github/workflows/load-test.yml`, and replace the sample service and `load-test.js` by yours.
+2. [The other](../examples/github-signed-policy-review.yml) reviews a change of `policy/k6.json` in a pull request on that evidence. It takes `policy/producer.yml`, `policy/trusted_root.jsonl` and the base policy from the base commit. Set the repository variable `K6_SIGNED_RUN` to the ID of the run to use. It needs the proposed v1.2.0 release.
+
+The signature says nothing about the workflow that checks it. On `pull_request`, GitHub takes that file from the pull request too, so have changes of `.github/workflows` and of the two files in `policy/` approved with [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners). The artifacts are open to everyone who can read the repository. The sample test sends no tags to the file, so that it has no URL.
 
 ## Replay a policy on earlier releases
 
@@ -862,7 +881,7 @@ For the [guardrail workflow](#where-the-guardrails-come-from), name its file and
 
 ## Planned policy intelligence features (not implemented)
 
-Current review compares supported policies with a bounded search and, optionally, recorded k6 runs. Future work on [authenticated evidence](https://github.com/ppsudipta/HTTP-Release-Gate/issues/163) will be a separate bounded capability. It does not automate release approval. See the [roadmap](../ROADMAP.md#planned-feature-backlog) or contribute a [sanitized reproducible example or screenshot](https://github.com/ppsudipta/HTTP-Release-Gate/issues/166).
+Current review compares supported policies with a bounded search and, optionally, recorded k6 runs. That a [trusted workflow signed](#check-who-signed-the-manifest) the manifest of such a run is a separate check. It does not automate release approval. See the [roadmap](../ROADMAP.md#planned-feature-backlog) or contribute a [sanitized reproducible example or screenshot](https://github.com/ppsudipta/HTTP-Release-Gate/issues/166).
 
 ## Read the result in another tool
 
@@ -947,7 +966,7 @@ approval                review-815
 ```
 
 - **Reports:** those that `review k6`, `review gate` and `review history` print with `--format json-v1`. Give `audit` the same policies and options. The number of requests comes from the manifest. Without a recorded run, repeat `--count`.
-- **A recorded run needs its [manifest](#tie-the-evidence-to-its-run)**, in the review too, so that the record can name its check. A review of a [signed manifest](#check-who-signed-the-manifest) is refused for now, since `audit` does not check signatures.
+- **A recorded run needs its [manifest](#tie-the-evidence-to-its-run)**, in the review too, so that the record can name its check. For a review of a [signed manifest](#check-who-signed-the-manifest), repeat the options for the signature too: `audit` checks it again with `gh`, and a report that names another signer, or none, is refused.
 - **`--format json-v1`** prints the record with a [JSON Schema](policy-audit-v1.schema.json), and `--markdown` a summary for a job page. No time is written, so the same files and options give the same bytes.
 - **Exit codes:** 0 when the record was made, whatever the review found. 2 when a file is invalid or anything does not match, with nothing on standard output.
 
@@ -955,6 +974,7 @@ approval                review-815
 | --- | --- |
 | `sha256` | Computed from the bytes that were read, each file once |
 | `review`, `check` | Found again by `audit`. A report that differs in any value is refused |
+| `provenance` | Who signed the manifest, from the signature that `audit` checked. `NOT_REQUESTED` without the options for it, and `null` without the manifest of one run |
 | `evaluations` | PASS or BLOCK of each policy on each recorded run, as `evaluate` gives it. Made-up cases are not here. The decision of a policy without a limit is `null` |
 | `invalid_inputs` | Runs of a history that have no decision, and why. Any other invalid input means that there is no record |
 | `supplied` | **Not verified:** copied from `--release`, `--revision`, `--run` and `--approval` |
@@ -962,7 +982,7 @@ approval                review-815
 | `limitations` | What the record does not show, as fixed names. The text output explains each |
 
 - **An approval is a claim.** `--approval` names one that was given elsewhere, such as the ID of a pull request review. `audit` does not look it up. `null` means that none was named.
-- **Integrity:** the digests detect a mix-up or a later change of a file. They do not say who made a file, and anyone can write another record. Take the policies and the manifest from a trusted revision or job, and keep the record where the pull request cannot replace it.
+- **Integrity:** the digests detect a mix-up or a later change of a file. They do not say who made a file, except for a signed manifest, and anyone can write another record. Take the policies and the manifest from a trusted revision or job, and keep the record where the pull request cannot replace it.
 - **Versions:** only version 1 of a report is read. A later release can find other made-up cases, so make the record with the release that wrote the report. The record names its version.
 - **Retention:** a record has limits, decisions, digests and the names that you choose, but no route, URL, tag, header, body or endpoint name. It can be kept longer than the evidence, which stays private. To check a record again, you need all its files: once the evidence is deleted, only the digest is left. `audit` stores and uploads nothing.
 - **Limits:** 1 MiB for the report. The other files have the limits of the review.

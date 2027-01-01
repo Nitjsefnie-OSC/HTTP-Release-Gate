@@ -14,6 +14,9 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+from jsonschema import Draft202012Validator
+
+from http_release_gate import audit as A
 from http_release_gate import provenance as P
 from http_release_gate import review as R
 
@@ -250,6 +253,76 @@ class ProvenanceTests(unittest.TestCase):
             with self.subTest(new=new):
                 (self.tmp / "producer.yml").write_text(PRODUCER.replace(old, new))
                 self.refused("invalid")
+        self.assertFalse(self.log.exists())
+
+    def audit(self, *extra, signed=True, report=None):
+        """Exit code, output and errors of `audit` on a review of the signed manifest."""
+        files = [D / "main.json", D / "pr.json"]
+        options = ["--evidence", self.evidence, "--manifest", self.manifest, "--check", "checkout-smoke"]
+        signature = ["--attestation", self.tmp / "a.jsonl", "--trusted-root", self.tmp / "root.jsonl"]
+        signature += ["--producer", self.tmp / "producer.yml"]
+        if report is None:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                R.main([*map(str, ["k6", *files, "--count", 20, *options, *signature, "--format", "json-v1"])])
+            report = self.tmp / "report.json"
+            report.write_text(out.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = A.main([*map(str, [report, *files, *options, *(signature if signed else []), *extra])])
+            except SystemExit as exc:
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_audit_checks_the_signature_again(self):
+        code, out, _ = self.audit("--format", "json-v1")
+        record = json.loads(out)
+        Draft202012Validator(json.loads((ROOT / "docs/policy-audit-v1.schema.json").read_text())).validate(record)
+        self.assertEqual((code, record["provenance"]["status"], record["provenance"]["run"]), (0, "VERIFIED", "4711"))
+        self.assertEqual(record["provenance"]["not_checked"], ["run", "revision"])
+        self.assertEqual(record["deployment"], "NOT_AUTHORIZED")
+        signed_by = f".github/workflows/load-test.yml of example/shop on refs/heads/main, run 4711, commit {REVISION}"
+        self.assertIn(f"Signed by      {signed_by} (the run and the commit not checked)", self.audit()[1])
+        self.assertIn(f"run 4711, commit {REVISION} (the run", self.audit("--markdown")[1])
+
+        report = self.tmp / "report.json"
+        # A signature that the record would hide, and a run that only the record would call checked.
+        for options in ({"signed": False}, {}):
+            extra = ("--producer-run", "4711") if options == {} else ()
+            code, out, err = self.audit(*extra, report=report, **options)
+            self.assertEqual((code, out), (2, ""))
+            self.assertIn("finds something else", err)
+        self.stand_in(answer(certificate(runInvocationURI=f"{HOME}/actions/runs/9/attempts/1")))
+        self.assertIn("finds something else", self.audit(report=report)[2])
+        self.stand_in(code=1)
+        code, out, err = self.audit(report=report)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("gh did not accept the signature of the manifest; no record was made", err)
+        self.assertNotIn("HIDDEN", err)
+
+    def test_audit_takes_a_signature_for_one_recorded_run_only(self):
+        signature = ["--attestation", self.tmp / "a.jsonl", "--trusted-root", self.tmp / "root.jsonl"]
+        signature += ["--producer", self.tmp / "producer.yml"]
+        k6 = [D / "main.json", D / "pr.json"]
+        history = ["--manifest", D / "history/history.json", "--check", "checkout-smoke", "--evidence", D / "history"]
+        gate = [D / "base.yml", D / "change.yml"]
+        for mode, files, options in (
+            ("k6", k6, ["--count", 20]),
+            ("history", k6, history),
+            ("gate", gate, []),
+        ):
+            with self.subTest(mode=mode), contextlib.redirect_stdout(io.StringIO()) as out:
+                R.main([*map(str, [mode, *files, *options, "--format", "json-v1"])])
+                report = self.tmp / "report.json"
+                report.write_text(out.getvalue())
+                command = [*map(str, [report, *files, *options])]
+                self.assertEqual(A.main(command), 0)
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as refused:
+                    A.main([*command, *map(str, signature)])
+                self.assertEqual(refused.exception.code, 2)
+                self.assertIn("invalid", err.getvalue())
         self.assertFalse(self.log.exists())
 
     def test_options_belong_together(self):
