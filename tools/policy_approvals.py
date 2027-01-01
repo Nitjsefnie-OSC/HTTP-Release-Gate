@@ -4,8 +4,9 @@ Run it from a trusted workflow of the default branch, as examples/github-policy-
 GITHUB_REPOSITORY, GITHUB_TOKEN and PULL_REQUEST in the environment. It reads the pull request, both policies and
 the list of reviewers through GitHub's API, never from a checkout, and prints Markdown. The rules are in
 finding_decisions.py. With `--record FILE` and GITHUB_RUN_ID it also continues the record in that file, or starts one
-when there is no file: see decision_record.py. Exit 0 means that the state was worked out, whatever it is; exit 2 that
-there is none.
+when there is no file: see decision_record.py. With `--status FILE` it writes the commit status for a required check
+(#174) and holds the policy to guardrails.yml too. Exit 0 means that the state was worked out, whatever it is; exit 2
+that there is none.
 """
 
 import argparse
@@ -22,6 +23,8 @@ from tools import decision_record
 from tools.finding_decisions import MAX_COMMENTS, MAX_POLICY, decide, require
 
 POLICY, REVIEWERS = "gate.yml", ".github/policy-reviewers.yml"
+GUARDRAILS, EXCEPTIONS = "guardrails.yml", "exceptions.yml"
+STATES = {"NO_FINDINGS": "success", "ALL_APPROVED": "success", "PENDING": "pending", "REJECTED": "failure"}
 TITLE = "### Policy decisions: "
 PULL = """query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) {
   databaseId defaultBranchRef { name target { oid } }
@@ -79,10 +82,10 @@ def pages(query, number, head, limit):
 
 
 def content(commit, path, required=True):
-    """The bytes of a file at a commit, read as data."""
+    """The bytes of a file at a commit, read as data. None for one that is not there and not required."""
     blob = ask(FILE, file=f"{commit}:{path}")["object"]
     if blob is None and not required:
-        return b""
+        return None
     require(blob and blob.get("text") is not None, f"no text file {path} in the commit")
     require(not blob["isBinary"] and not blob["isTruncated"], f"{path} is not complete")
     require(blob["byteSize"] <= MAX_POLICY, f"{path} has more than {MAX_POLICY} bytes")
@@ -94,9 +97,9 @@ def merged(tip, head, base):
     api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
     # The second page leaves out the list of changed files.
     compared = fetch(f"{api}/repos/{os.environ['GITHUB_REPOSITORY']}/compare/{tip}...{head}?per_page=1&page=2")
-    common = content(compared["merge_base_commit"]["sha"], POLICY, required=False)
+    common = content(compared["merge_base_commit"]["sha"], POLICY, required=False) or b""
     # A branch from before the first policy has none.
-    proposed = content(head, POLICY, required=bool(common))
+    proposed = content(head, POLICY, required=bool(common)) or b""
     with tempfile.TemporaryDirectory() as work:
         paths = [Path(work, name) for name in ("base", "common", "proposed")]
         for path, policy in zip(paths, (base, common, proposed), strict=True):
@@ -116,21 +119,39 @@ def account(actor):
     return actor and actor.get("databaseId")
 
 
-def review(base, proposed):
-    """The report of `review gate` on two policies. Its bytes are a part of each finding's ID, so names are fixed."""
+def report(mode, files, *options):
+    """The versioned report of `review` on these files. An option that names one of them gets its path."""
     with tempfile.TemporaryDirectory() as work:
-        for name, policy in (("base.yml", base), ("proposed.yml", proposed)):
-            Path(work, name).write_bytes(policy)
-        command = [sys.executable, "-m", "http_release_gate.cli", "review", "gate"]
+        for name, text in files.items():
+            Path(work, name).write_bytes(text)
+        given = [str(Path(work, option)) if option in files else option for option in options]
         run = subprocess.run(
-            [*command, *(str(Path(work, name)) for name in ("base.yml", "proposed.yml")), "--format", "json-v1"],
+            [sys.executable, "-m", "http_release_gate.cli", "review", mode, *given, "--format", "json-v1"],
             check=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=120,
         )
-    require(run.returncode in (0, 1), "the policies cannot be compared")
+    require(run.returncode in (0, 1), f"review {mode} cannot compare the files")
     return run.stdout
+
+
+def review(base, proposed):
+    """The report of `review gate` on two policies. Its bytes are a part of each finding's ID, so names are fixed."""
+    return report("gate", {"base.yml": base, "proposed.yml": proposed}, "base.yml", "proposed.yml")
+
+
+def hold(tip, proposed):
+    """The verdict of `review guardrails` with the files of the default branch, or None when it has no guardrails."""
+    trusted, exceptions = (content(tip, name, required=False) for name in (GUARDRAILS, EXCEPTIONS))
+    if trusted is None:
+        require(exceptions is None, f"{EXCEPTIONS} needs {GUARDRAILS}")
+        return None
+    files, options = {GUARDRAILS: trusted, POLICY: proposed}, [GUARDRAILS, POLICY]
+    if exceptions is not None:
+        files[EXCEPTIONS] = exceptions
+        options += ["--exceptions", EXCEPTIONS]
+    return json.loads(report("guardrails", files, *options))["review"]
 
 
 def reviewers(raw):
@@ -142,14 +163,16 @@ def reviewers(raw):
     return listed["reviewers"]
 
 
-def collect(number):
-    """What `judge` needs to know about one pull request, from GitHub's API, and how a first record of it starts."""
+def collect(number, guarded=False):
+    """What `judge` needs to know about one pull request, from GitHub's API, how a first record of it starts, and what
+    the guardrails say when that is asked for."""
     repository = ask(PULL, number=number)
     pull, default = repository["pullRequest"], repository["defaultBranchRef"]
     require(pull["state"] == "OPEN", "the pull request is not open")
     require(pull["baseRefName"] == default["name"], "the pull request does not go into the default branch")
     head, tip = pull["headRefOid"], default["target"]["oid"]
     base = content(tip, POLICY)
+    proposed = merged(tip, head, base)
     commits = [node["commit"] for node in pages(COMMITS, number, head, 10000)]
     comments = pages(COMMENTS, number, head, MAX_COMMENTS)
     facts = {
@@ -161,7 +184,7 @@ def collect(number):
             for commit in commits
         ],
         "base_policy": base,
-        "report": review(base, merged(tip, head, base)),
+        "report": review(base, proposed),
         "reviewers": reviewers(content(tip, REVIEWERS)),
         "comments": [
             {
@@ -183,7 +206,7 @@ def collect(number):
     removed = pull["deleted"]["pageInfo"]["hasNextPage"] or any(
         who is None or who["__typename"] != "User" or account(who) in facts["reviewers"] for who in gone
     )
-    return facts, "MISSING" if published or removed else "EMPTY"
+    return facts, "MISSING" if published or removed else "EMPTY", hold(tip, proposed) if guarded else None
 
 
 def value(limit):
@@ -214,20 +237,37 @@ def markdown(result, notes=()):
     return "\n".join([*lines, "This approves no deployment."])
 
 
+def status(result, guardrails):
+    """The commit status as lines for GITHUB_OUTPUT. Only counts and fixed words."""
+    count = [finding["state"] for finding in result["findings"]].count
+    text = ", ".join(f"{count(state)} {state.lower()}" for state in ("APPROVED", "PENDING", "REJECTED"))
+    text = f"Weakened rules: {text}" if result["findings"] else f"No weakened rule in {POLICY}"
+    state = STATES[result["result"]]
+    if guardrails not in (None, "COMPLIANT", "EXCEPTED"):
+        state, text = "failure", f"{GUARDRAILS} is violated, which no approval changes"
+    return f"state={state}\nsha={result['head_sha']}\ndescription={text}\n"
+
+
 def main(argv):
     parser = argparse.ArgumentParser(prog="policy_approvals", allow_abbrev=False)
     parser.add_argument("--record", type=Path, help="The record of this pull request, made if there is none")
+    parser.add_argument("--status", type=Path, help="Write the commit status of a required check to this file")
     args = parser.parse_args(argv)
-    notes = ()
+    notes = []
     try:
-        facts, start = collect(int(os.environ["PULL_REQUEST"]))
+        facts, start, guardrails = collect(int(os.environ["PULL_REQUEST"]), args.status is not None)
         if args.record is None:
             result = decide(**facts)
         else:
             saved = decision_record.load(args.record) if args.record.exists() else None
             result, made = decision_record.record(int(os.environ["GITHUB_RUN_ID"]), saved, start, **facts)
             args.record.write_bytes(decision_record.dump(made))
-            notes = decision_record.notes(made)
+            notes += decision_record.notes(made)
+        if guardrails is not None:
+            changed = " No approval changes that." if guardrails == "VIOLATION" else ""
+            notes.append(f"{GUARDRAILS} of the default branch: {guardrails.lower()}.{changed}")
+        if args.status is not None:
+            args.status.write_text(status(result, guardrails), encoding="utf-8")
     except (ValueError, KeyError, TypeError, OSError, RecursionError, subprocess.SubprocessError) as problem:
         # Only our own messages: another one can quote a policy or an answer of the API.
         reason = str(problem) if type(problem) is ValueError else type(problem).__name__

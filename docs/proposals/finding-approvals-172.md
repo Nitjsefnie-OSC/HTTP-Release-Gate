@@ -1,6 +1,6 @@
 # Proposal: decisions on single policy findings (#172)
 
-Status: all three steps are done: the list of weakened rules, the deciding function `tools/finding_decisions.py`, and the [example workflow](../../examples/github-policy-approvals.yml) with `tools/policy_approvals.py`. The [guide](../policy-review.md#decide-on-single-findings-in-a-pull-request) has the setup. The stored history of #173 is the [record of the decisions](../policy-review.md#keep-a-record-of-the-decisions). Nothing here authorizes a deployment.
+Status: all three steps are done: the list of weakened rules, the deciding function `tools/finding_decisions.py`, and the [example workflow](../../examples/github-policy-approvals.yml) with `tools/policy_approvals.py`. The [guide](../policy-review.md#decide-on-single-findings-in-a-pull-request) has the setup. The stored history of #173 is the [record of the decisions](../policy-review.md#keep-a-record-of-the-decisions), and the required check of #174 is a [commit status](../policy-review.md#require-the-decisions-before-a-merge). Nothing here authorizes a deployment.
 
 ## Use case and scope
 
@@ -108,7 +108,7 @@ The result lists every finding with its state, and is `ALL_APPROVED` only when e
 | Approval that was edited | no approval, counted as `edited` |
 | `/policy approve all`, two IDs, an ID in a quote | ignored, counted as `malformed` |
 | The pull request adds its author to the list of reviewers | the list of the default branch counts |
-| A push while a job runs | the result names the commit that it is about, and #174 has to set its status on that commit |
+| A push while a job runs | the result names the commit that it is about, and the status of #174 goes to that commit |
 | The API fails, a page is missing, a file is invalid or has a conflict | exit 2, no state |
 | A command on a pull request that is closed or goes into another branch | exit 2, no state |
 
@@ -128,7 +128,7 @@ The CLI keeps its offline review and learns nothing about GitHub. The integratio
 
 Limits: 64 KiB for the list of reviewers and for each policy, 1 MiB for the report, 5,000 comments. Beyond that it exits 2 and says which limit was reached. The number of reviewers has no limit of its own.
 
-Exit 0 means that the state was worked out, whatever it is. Exit 2 means that there is none. A required check with its own exit code is #174.
+Exit 0 means that the state was worked out, whatever it is. Exit 2 means that there is none. The required check of #174 is a commit status and changes neither.
 
 ## Acceptance cases
 
