@@ -1,6 +1,6 @@
 # Proposal: decisions on single policy findings (#172)
 
-Status: all three steps are done: the list of weakened rules, the deciding function `tools/finding_decisions.py`, and the [example workflow](../../examples/github-policy-approvals.yml) with `tools/policy_approvals.py`. The [guide](../policy-review.md#decide-on-single-findings-in-a-pull-request) has the setup. The stored history of #173 is the [record of the decisions](../policy-review.md#keep-a-record-of-the-decisions), and the required check of #174 is a [commit status](../policy-review.md#require-the-decisions-before-a-merge). Nothing here authorizes a deployment.
+Status: all three steps are done: the list of weakened rules, the deciding function `tools/finding_decisions.py`, and the [example workflow](../../examples/github-policy-approvals.yml) with `tools/policy_approvals.py`. The [guide](../policy-review.md#decide-on-single-findings-in-a-pull-request) has the setup. The stored history of #173 is the [record of the decisions](../policy-review.md#keep-a-record-of-the-decisions), and the required check of #174 is a [commit status](../policy-review.md#require-the-decisions-before-a-merge). Teams and the number of approvals of #175 are [rules in the list of reviewers](../policy-review.md#let-teams-decide). Nothing here authorizes a deployment.
 
 ## Use case and scope
 
@@ -76,7 +76,7 @@ The state of a finding follows from the **last** decision of each reviewer, in t
 | Last decisions | State |
 | --- | --- |
 | At least one `reject` | `REJECTED`, whatever the others say |
-| No `reject`, at least one `approve` | `APPROVED` |
+| No `reject`, at least one `approve` | `APPROVED`, with [teams](../policy-review.md#let-teams-decide) only when each has enough |
 | None, or all revoked | `PENDING` |
 
 The result lists every finding with its state, and is `ALL_APPROVED` only when each one is `APPROVED`. Otherwise it is `REJECTED` when one of them is, and `PENDING` when none is. A pull request without findings is `NO_FINDINGS`, not approved. `authorizes_deployment` is always `false`.

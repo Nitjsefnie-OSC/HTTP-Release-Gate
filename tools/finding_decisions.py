@@ -60,7 +60,7 @@ def decide(**facts):
     return judge(**facts)[0]
 
 
-def judge(repository_id, pull_request, commits, base_policy, report, reviewers, comments, outdated=()):
+def judge(repository_id, pull_request, commits, base_policy, report, reviewers, comments, outdated=(), teams=None):
     """The state of every finding, what the IDs are bound to, and what each command is worth. Raises ValueError, KeyError or TypeError when the facts are not complete.
 
     pull_request  {"number", "head_sha", "author_id"}
@@ -70,6 +70,8 @@ def judge(repository_id, pull_request, commits, base_policy, report, reviewers, 
     reviewers     numeric user IDs, from the default branch
     comments      every comment: {"id", "author_id", "author_type", "last_edited_at", "body"}
     outdated      IDs of comments whose approval needs a fresh decision, from the record of decision_record.py
+    teams         what reviewer_rules.py reads, and "no_access": members who cannot write to the repository. Without it,
+                  one approval of any reviewer is enough
 
     A command is {"comment_id", "actor_id", "action", "finding_id", "validity", "ended_by"}: the last one of a reviewer on
     a finding COUNTS and has ENDED the one before.
@@ -81,6 +83,10 @@ def judge(repository_id, pull_request, commits, base_policy, report, reviewers, 
     require(head in [commit["sha"] for commit in commits], "the head commit is not among the commits")
     involved = {pull_request["author_id"]} | {commit[who] for commit in commits for who in ("author_id", "committer_id")}
     eligible = {number(reviewer) for reviewer in reviewers} - involved
+    # Who can approve a finding. Any reviewer can reject it.
+    approvers = {}
+    for team, members in teams["members"].items() if teams else ():
+        approvers[team] = eligible & {*members} - {*teams["no_access"]}
 
     binding = {
         "version": 1,
@@ -90,11 +96,14 @@ def judge(repository_id, pull_request, commits, base_policy, report, reviewers, 
         "base_policy_sha256": hashlib.sha256(base_policy).hexdigest(),
         "report_sha256": hashlib.sha256(report).hexdigest(),
     }
-    findings, votes, commands, last = [], {}, {}, {}
+    findings, votes, commands, last, needs = [], {}, {}, {}, {}
     for position, rule in enumerate(rules(json.loads(report)), 1):
         identity = finding_id(binding, position)
         findings.append({"finding": position, "id": identity} | rule)
         votes[identity] = {}
+        if teams is not None:
+            require(rule["check"] in teams["needs"], "no rule says which team decides on one of the findings")
+            needs[identity] = teams["needs"][rule["check"]]
 
     ignored = dict.fromkeys(IGNORED, 0)
     for comment in unique(comments):
@@ -117,6 +126,10 @@ def judge(repository_id, pull_request, commits, base_policy, report, reviewers, 
         if identity not in votes:
             ignored["stale_or_unknown"] += 1
             command["validity"] = "STALE_OR_UNKNOWN"
+            continue
+        if action == "approve" and teams is not None and not any(user in approvers[team] for team in needs[identity]):
+            ignored["not_eligible"] += 1
+            command["validity"] = "NOT_ELIGIBLE"
             continue
         if edited:
             ignored["edited"] += 1
@@ -142,7 +155,14 @@ def judge(repository_id, pull_request, commits, base_policy, report, reviewers, 
         given = votes[finding["id"]]
         for name, action in (("approved_by", "approve"), ("rejected_by", "reject")):
             finding[name] = sorted(user for user in given if given[user] == action)
-        finding["state"] = "REJECTED" if finding["rejected_by"] else "APPROVED" if finding["approved_by"] else "PENDING"
+        enough = bool(finding["approved_by"])
+        if teams is not None:
+            finding["needs"] = [
+                {"team": team, "approved": len(approvers[team] & {*finding["approved_by"]}), "needed": count}
+                for team, count in needs[finding["id"]].items()
+            ]
+            enough = all(row["approved"] >= row["needed"] for row in finding["needs"])
+        finding["state"] = "REJECTED" if finding["rejected_by"] else "APPROVED" if enough else "PENDING"
     states = {finding["state"] for finding in findings}
     if not states:
         result = "NO_FINDINGS"

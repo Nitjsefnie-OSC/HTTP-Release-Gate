@@ -1,0 +1,17 @@
+# The same file in every repository, as .github/policy-reviewers.yml on the default branch. All IDs are made up.
+version: 1
+platform: github
+teams: # Numeric account IDs: gh api users/LOGIN --jq .id
+  payments: [11, 12, 13]
+  reliability: [21, 22, 23]
+repositories:
+  - id: 1001 # gh api repos/OWNER/REPOSITORY --jq .id
+    rules:
+      - checks: all
+        needs: {payments: 1}
+      - checks: [max-p99-ms, removed-endpoint]
+        needs: {reliability: 2}
+  - id: 1002
+    rules:
+      - checks: all
+        needs: {reliability: 1}

@@ -256,6 +256,44 @@
           },
           {
             "type": "object",
+            "description": "The teams and the numbers of approvals that count from here on. Only where the list of reviewers has teams, or had them before.",
+            "required": [
+              "entry",
+              "run",
+              "type",
+              "reviewers_sha256"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "entry": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "Position of this entry, from 1."
+              },
+              "run": {
+                "type": "integer",
+                "minimum": 1,
+                "description": "ID of the workflow run that saw it first."
+              },
+              "type": {
+                "const": "RULES"
+              },
+              "reviewers_sha256": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "SHA-256 of `.github/policy-reviewers.yml` on the default branch, or null for a list without teams."
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "A reviewer's command as it was first seen. An edit that changes it makes a second entry with the same comment.",
             "required": [
               "entry",
@@ -416,7 +454,7 @@
                   "UNKNOWN_FINDING",
                   "NEEDS_RENEWAL"
                 ],
-                "description": "COUNTS: the last command of this reviewer on a current finding. ENDED: a later one took its place. INVALIDATED: its finding belongs to another commit or policy. EDITED: an edited comment that counts no longer. DELETED: the comment is gone. NOT_ELIGIBLE: the author left the list of reviewers, the account is gone, or they wrote a commit. UNKNOWN_FINDING: no finding had this ID. NEEDS_RENEWAL: an approval from before a rejection or revocation was edited away or deleted, or from before a missing record."
+                "description": "COUNTS: the last command of this reviewer on a current finding. ENDED: a later one took its place. INVALIDATED: its finding belongs to another commit or policy. EDITED: an edited comment that counts no longer. DELETED: the comment is gone. NOT_ELIGIBLE: the author left the list of reviewers or the teams that the finding needs, can no longer write to the repository, the account is gone, or they wrote a commit. UNKNOWN_FINDING: no finding had this ID. NEEDS_RENEWAL: an approval from before a rejection or revocation was edited away or deleted, or from before a missing record."
               }
             }
           }

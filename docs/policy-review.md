@@ -681,6 +681,8 @@ An approval of the whole pull request does not say that the reviewer saw the p99
      - 1002 # bob
    ```
 
+   One approval of any of them is enough for a finding. To ask for more, or for people of several teams, [let teams decide](#let-teams-decide).
+
 3. Have changes of both files approved with [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners). Whoever can change them can change who decides.
 
 The first line of a comment is the command. Lines after it are for people, and no result repeats them. Only the [record](#keep-a-record-of-the-decisions) keeps one of them, a reason:
@@ -708,6 +710,46 @@ What it does not do:
 
 The [proposal](proposals/finding-approvals-172.md) has the trust boundary and each rule.
 
+### Let teams decide
+
+The list can have teams instead, and say how many people of which team each finding needs. One file serves any number of repositories. Each of them keeps its own copy of [this example](../examples/policy-review/reviewers.yml) as `.github/policy-reviewers.yml` on its default branch and reads only that, so no repository needs a token for another one:
+
+```yaml
+# The same file in every repository, as .github/policy-reviewers.yml on the default branch. All IDs are made up.
+version: 1
+platform: github
+teams: # Numeric account IDs: gh api users/LOGIN --jq .id
+  payments: [11, 12, 13]
+  reliability: [21, 22, 23]
+repositories:
+  - id: 1001 # gh api repos/OWNER/REPOSITORY --jq .id
+    rules:
+      - checks: all
+        needs: {payments: 1}
+      - checks: [max-p99-ms, removed-endpoint]
+        needs: {reliability: 2}
+  - id: 1002
+    rules:
+      - checks: all
+        needs: {reliability: 1}
+```
+
+Here a looser error budget in repository 1001 needs one approval of `payments`. A removed p99 limit or endpoint needs that and two of `reliability`. In repository 1002, one of `reliability` is enough for anything. The result counts both for each finding, such as `payments 1 of 1, reliability 1 of 2`, and the finding is `APPROVED` when every count is reached.
+
+- **Every rule that names a check applies,** whatever their order, so a second rule can only ask for more. `checks` is `all` or a list of names from the column **Rule** of the result, such as `error-budget` for `min-pct` and `max-error-pct`, and `removed-endpoint`.
+- **Who can approve:** a member of a team that the finding needs, who did not open the pull request and wrote none of its commits. That cannot be switched off, so a team needs more members than the approvals it has to give. An approval by anybody else is ignored as not eligible.
+- **Who can reject:** a member of any team that a rule of the repository names. One who could not approve the finding takes the rejection back with `/policy revoke ID`.
+- **Two teams are two people.** A file in which one finding needs two teams that share a member is refused.
+- **A decision counts in one repository only.** The ID of a finding contains the ID of the repository.
+
+**When somebody leaves a team,** change the file on the default branch. It counts from the next run on, for open pull requests too, and the [record](#keep-a-record-of-the-decisions) then shows their decisions as no longer valid. In addition, each run asks GitHub whether the members who approved something can still write to the repository, with the read access that `GITHUB_TOKEN` always has. The approval of somebody who lost that no longer counts, even if the file still names them. Their rejection stays until the file changes.
+
+**No state** (exit 2) comes from any error in the file, also one in the rules of another repository: an unknown team, check or key, a name or ID that is there twice, more approvals than a team has members, a repository that is not in it. The same holds for a finding that no rule covers, and when GitHub gives no clear answer about somebody's access.
+
+**Keep the copies equal.** Nothing compares them for you. The result and the record name the SHA-256 of the file that counted, so copies that differ can be noticed. Each copy is protected by the CODEOWNERS of its own repository.
+
+**Limits:** 64 KiB for the file, and one API request in each run for each member who approved something. There is no limit for teams, members or repositories. Teams of a GitHub organization cannot be named: reading their members needs an organization permission that `GITHUB_TOKEN` cannot get. Other platforms than GitHub are not supported. A list with only `reviewers:` keeps working as before.
+
 ### Keep a record of the decisions
 
 The comments say what counts now. Who rejected a limit last week, and what became of it, is in the artifact `policy-decisions-NUMBER` of the last run for a pull request. Each run reads it, adds what is new and changes no entry. The summary of the run shows it as a table, and so does this command for a saved file, here [an example](../examples/policy-review/decisions-v1.json) with made-up users:
@@ -724,12 +766,13 @@ python3 -m tools.decision_record examples/policy-review/decisions-v1.json
 | 2026-12-30T10:03:00Z | 11 | approve | error-budget of endpoint 1 at cccccccccccc | 104 | needs a fresh decision | - |
 | 2026-12-30T10:04:00Z | 12 | reject | error-budget of endpoint 1 at cccccccccccc | 105 | deleted | - |
 
-User 12 rejected the removed p99 limit and took that back. A new commit then ended what was decided before it. The rejection in comment 105 was deleted later, so the approval before it counts no longer. The file has four kinds of entries, each with the ID of the workflow run that saw it first, and a [JSON Schema](policy-decisions-v1.schema.json):
+User 12 rejected the removed p99 limit and took that back. A new commit then ended what was decided before it. The rejection in comment 105 was deleted later, so the approval before it counts no longer. The file has five kinds of entries, each with the ID of the workflow run that saw it first, and a [JSON Schema](policy-decisions-v1.schema.json):
 
 | Entry | What it has |
 | --- | --- |
 | `START` | Whether the history before is known to be `EMPTY` or an earlier record is `MISSING` |
 | `FINDINGS` | The findings with their IDs, the head commit, and the SHA-256 of the base policy and of the review report |
+| `RULES` | The SHA-256 of the list of reviewers from here on, only if it has [teams](#let-teams-decide) |
 | `COMMAND` | One command: comment ID, numeric user ID, action, finding ID and GitHub's times |
 | `VALIDITY` | What that command is worth from here on: it counts, or it was ended, invalidated, edited or deleted, needs a fresh decision, or its author may no longer decide |
 
@@ -793,6 +836,7 @@ What it cannot do:
 - **Run without an event.** A push or a pull request that a workflow makes with `GITHUB_TOKEN` starts no run: the merge stays blocked until somebody comments `/policy findings`. While the workflow is disabled, the last status stays. An exception that expires is noticed in the next run, or by the [daily workflow](../examples/github-guardrail-exceptions.yml).
 - **Take back a merge.** Between a `reject` and its run, a few seconds pass in which an earlier `success` still counts.
 - **Tell two pull requests with the same head commit apart.** They share the status, and the last run counts.
+- **Notice at once that somebody lost their access.** That starts no run. A `success` stays until the next one.
 - **Count a reviewer who updates the branch.** The button **Update branch** makes them the author of a commit, so somebody else has to press it.
 
 Do not use it on GitHub Enterprise Server before 3.20: there, `pull_request_target` takes the workflow from the base branch of the pull request, which need not be the default branch.
