@@ -1,4 +1,4 @@
-"""The layer around the decisions, against a made-up GitHub API on loopback, and the steps of the example workflow."""
+"""The layer around the decisions, against a made-up GitHub API on loopback, and the steps of both example workflows."""
 
 import contextlib
 import io
@@ -19,7 +19,10 @@ import yaml
 from tools import policy_approvals as P
 
 ROOT = Path(__file__).resolve().parents[1]
-WORKFLOW = yaml.safe_load((ROOT / "examples/github-policy-approvals.yml").read_text(encoding="utf-8"))
+APPROVALS, REQUIRED = (
+    yaml.safe_load((ROOT / f"examples/github-policy-{name}.yml").read_text(encoding="utf-8"))
+    for name in ("approvals", "required")
+)
 A, B, C = 11, 12, 13
 OLD, HEAD, TIP, FORK = "a" * 40, "b" * 40, "c" * 40, "f" * 40
 
@@ -65,13 +68,13 @@ class GitHub(BaseHTTPRequestHandler):
         if "file" in given:
             text = state["files"].get(given["file"])
             blob = {"byteSize": len(text or ""), "isBinary": False, "isTruncated": False, "text": text}
-            answer = {"object": text and blob | state["blob"]}
+            answer = {"object": None if text is None else blob | state["blob"]}
         elif page := re.search(r"page: (\w+)", call["query"]):
             nodes, start = state[page[1]], int(given["after"] or 0)
             more = {"hasNextPage": start + 2 < len(nodes), "endCursor": str(start + 2)}
             count = len(nodes) + state["missing"]
             answer = {"page": {"totalCount": count, "pageInfo": more, "nodes": nodes[start : start + 2]}}
-            answer = {"pullRequest": answer | {"headRefOid": state["moved"] if start else HEAD}}
+            answer = {"pullRequest": answer | {"headRefOid": state["moved"] if start else state["head"]}}
         else:
             branch = {"name": "main", "target": {"oid": TIP}}
             answer = {"databaseId": 1001, "defaultBranchRef": branch, "pullRequest": state["pull"]}
@@ -94,6 +97,7 @@ class PolicyApprovals(unittest.TestCase):
             "blob": {},
             "missing": 0,
             "moved": HEAD,
+            "head": HEAD,
             "pull": {"state": "OPEN", "baseRefName": "main", "headRefOid": HEAD, "author": {"databaseId": C}}
             | {"deleted": {"pageInfo": {"hasNextPage": False}, "nodes": []}},
             "commits": [commit(OLD, C), commit("d" * 40, None), commit(HEAD, C)],
@@ -255,6 +259,88 @@ class PolicyApprovals(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertIn("| 1 → 1 | error-budget: looser | 1 | 5 | PENDING |", text)
 
+    def status(self):
+        """The lines of the commit status, and the published text. An earlier file is not left behind."""
+        with tempfile.TemporaryDirectory() as work:
+            code, text, err = self.run_tool("--status", file := Path(work, "status"))
+            self.assertEqual(code, 2 if err else 0)
+            self.assertEqual(file.exists(), code == 0)
+            lines = file.read_text().splitlines() if code == 0 else []
+            return dict(line.split("=", 1) for line in lines), text, err
+
+    def test_only_an_approval_of_every_finding_is_a_success(self):
+        one, two = [identity for identity, _ in self.findings()[1]]
+        first, other = comment(1, A, f"/policy approve {one}"), comment(2, B, f"/policy approve {two}")
+        late = "2026-12-30T00:00:00Z"
+        for name, comments, state, counts in (
+            ("nothing decided", [], "pending", "0 approved, 2 pending, 0 rejected"),
+            ("one of two", [first], "pending", "1 approved, 1 pending, 0 rejected"),
+            ("one rejected", [first, comment(2, B, f"/policy reject {two}")], "failure", "1 approved, 0 pending, 1 rejected"),
+            ("both", [first, other], "success", "2 approved, 0 pending, 0 rejected"),
+            ("one revoked", [first, other, comment(3, A, f"/policy revoke {one}")], "pending", "1 approved, 1 pending, 0 rejected"),
+            ("its author", [first, comment(2, C, f"/policy approve {two}")], "pending", "1 approved, 1 pending, 0 rejected"),
+            ("a bot", [first, comment(2, B, f"/policy approve {two}", kind="Bot")], "pending", "1 approved, 1 pending, 0 rejected"),
+            ("an edit", [first, comment(2, B, f"/policy approve {two}", late)], "pending", "1 approved, 1 pending, 0 rejected"),
+            ("an ID of no finding", [first, comment(2, B, f"/policy approve {'0' * 32}")], "pending", "1 approved, 1 pending, 0 rejected"),
+        ):
+            with self.subTest(name), mock.patch.dict(self.state, comments=comments):
+                wanted = {"state": state, "sha": HEAD, "description": f"Weakened rules: {counts}"}
+                self.assertEqual(self.status()[0], wanted)
+
+        # Approvals end with the commit and with the base policy that they were given for.
+        self.state["comments"] = [first, other]
+        files, pull = self.state["files"], self.state["pull"]
+        new = "e" * 40
+        pushed = {"pull": pull | {"headRefOid": new}, "head": new, "moved": new}
+        pushed |= {"commits": [*self.state["commits"], commit(new, C)], "files": files | {f"{new}:gate.yml": files[f"{HEAD}:gate.yml"]}}
+        with mock.patch.dict(self.state, pushed):
+            self.assertEqual(self.status()[0]["state"], "pending")
+        tighter = policy(**{"max-p99-ms": 300, "max-error-pct": 1})
+        with mock.patch.dict(self.state, files=files | {f"{TIP}:gate.yml": tighter, f"{FORK}:gate.yml": tighter}):
+            self.assertEqual(self.status()[0]["state"], "pending")
+
+    def test_a_policy_that_is_not_weaker_is_a_success(self):
+        for name, settings in {"unchanged": (400, 1), "stricter": (300, 0)}.items():
+            proposed = policy(**dict(zip(("max-p99-ms", "max-error-pct"), settings)))
+            with self.subTest(name), mock.patch.dict(self.state["files"], {f"{HEAD}:gate.yml": proposed}):
+                wanted = {"state": "success", "sha": HEAD, "description": "No weakened rule in gate.yml"}
+                self.assertEqual(self.status()[0], wanted)
+
+    def test_an_approval_waives_no_guardrail(self):
+        one, two = [identity for identity, _ in self.findings()[1]]
+        self.state["comments"] = [comment(1, A, f"/policy approve {one}"), comment(2, B, f"/policy approve {two}")]
+        guardrails = "version: 1\nendpoints:\n  - route: /private\n    max-error-pct: {}\n"
+        exceptions = (
+            "version: 1\nexceptions:\n  - id: EX-1\n    route: /private\n    check: error-budget\n    allow: 5\n"
+            "    reason: private\n    owner: team\n    expires: {}-01-01T00:00:00Z\n"
+        )
+        rules, excepted = f"{TIP}:guardrails.yml", f"{TIP}:exceptions.yml"
+        broken = "guardrails.yml is violated, which no approval changes"
+        for name, files, state, text in (
+            ("met", {rules: guardrails.format(5)}, "success", "compliant."),
+            ("violated", {rules: guardrails.format(1)}, "failure", "violation. No approval changes that."),
+            ("excepted", {rules: guardrails.format(1), excepted: exceptions.format(9999)}, "success", "excepted."),
+            ("expired", {rules: guardrails.format(1), excepted: exceptions.format(2020)}, "failure", "violation. No"),
+            # The pull request brings its own files, which count for nothing.
+            ("its own", {rules: guardrails.format(1), f"{HEAD}:guardrails.yml": guardrails.format(9), f"{HEAD}:exceptions.yml": exceptions.format(9999)}, "failure", "violation. No"),
+            ("invalid", {rules: "private"}, None, None),
+            ("empty", {rules: ""}, None, None),
+            ("invalid exceptions", {rules: guardrails.format(5), excepted: "private"}, None, None),
+            ("exceptions alone", {excepted: exceptions.format(9999)}, None, None),
+        ):
+            with self.subTest(name), mock.patch.dict(self.state["files"], files):
+                status, published, _ = self.status()
+                self.assertEqual(status.get("state"), state)
+                if status:
+                    self.assertEqual(status["description"] == broken, state == "failure")
+                    self.assertIn(f"\nguardrails.yml of the default branch: {text}", published)
+                    self.assertNotIn("private", published)
+        # A violation is a failure also while a finding is pending, and the files are read for a status only.
+        self.state["comments"] = []
+        with mock.patch.dict(self.state["files"], {rules: guardrails.format(1)}):
+            self.assertEqual(self.status()[0]["state"], "failure")
+            self.assertNotIn("guardrails", self.findings()[0])
+
     def test_without_every_fact_there_is_no_state(self):
         pull, files, many = self.state["pull"], self.state["files"], [comment(i, C, "text") for i in range(1, 5)]
         list_of_reviewers = f"{TIP}:.github/policy-reviewers.yml"
@@ -278,17 +364,19 @@ class PolicyApprovals(unittest.TestCase):
             "another key": {"files": files | {list_of_reviewers: "reviewers: [1]\nteams: [private]\n"}},
         }.items():
             with self.subTest(name), mock.patch.dict(self.state, change):
-                code, out, err = self.run_tool()
-                self.assertEqual((code, out), (2, ""))
+                status, out, err = self.status()
+                self.assertEqual((status, out), ({}, ""))
                 self.assertRegex(err, r"\ANo state: .+\n\Z")
                 self.assertNotIn("private", err)
 
 
 @unittest.skipIf(os.name == "nt", "the jobs run on Linux")
 class Workflow(unittest.TestCase):
-    def run_step(self, job, step, **commands):
+    workflow, events = APPROVALS, ("issue_comment",)
+
+    def run_step(self, job, step, given=(), **commands):
         """Run a step with stand-ins for the programs that it calls."""
-        step, = [row["run"] for row in WORKFLOW["jobs"][job]["steps"] if row.get("name") == step]
+        step, = [row["run"] for row in self.workflow["jobs"][job]["steps"] if row.get("name") == step]
         with tempfile.TemporaryDirectory() as work:
             for name, script in commands.items():
                 Path(work, name).write_text(f"#!/bin/sh\n{script}\n")
@@ -300,11 +388,13 @@ class Workflow(unittest.TestCase):
                 "GITHUB_STEP_SUMMARY": f"{work}/summary",
                 "GITHUB_REPOSITORY": "example/shop",
                 "GITHUB_RUN_ID": "7",
+                "GITHUB_RUN_ATTEMPT": "3",
+                "GITHUB_SERVER_URL": "https://github.example",
                 "GITHUB_WORKFLOW_REF": "example/shop/.github/workflows/decide.yml@refs/heads/main",
                 "NAME": "policy-decisions-42",
                 "PULL_REQUEST": "42",
-                "TEXT": os.environ.get("TEXT", ""),
-            }
+                "TEXT": "",
+            } | dict(given)
             run = subprocess.run(
                 ["bash", "-e", "-c", step],
                 check=False,
@@ -316,13 +406,13 @@ class Workflow(unittest.TestCase):
             return run.returncode, run.stdout, *[file.read_text() if file.exists() else "" for file in files]
 
     def test_the_text_goes_to_the_next_job_only_with_a_state(self):
-        decided = "-m tools.policy_approvals --record policy-decisions.json \n| a |\n"
+        status = self.workflow is REQUIRED
+        decided = f"-m tools.policy_approvals --record policy-decisions.json {'--status status ' * status}\n| a |\n"
         recorded = "-m tools.decision_record policy-decisions.json \n| a |\n"
-        show = """for option; do printf '%s ' "${option##*/}"; done; printf '\\n| a |\\n'"""
-        self.assertEqual(
-            self.run_step("decide", "Decide", python3=show),
-            (0, "", f"text<<END_OF_DECISIONS\n{decided}END_OF_DECISIONS\n", decided + recorded),
-        )
+        show = """echo state=pending > "$RUNNER_TEMP/status"
+for option; do printf '%s ' "${option##*/}"; done; printf '\\n| a |\\n'"""
+        output = f"text<<END_OF_DECISIONS\n{decided}END_OF_DECISIONS\n" + "state=pending\nattempt=3\n" * status
+        self.assertEqual(self.run_step("decide", "Decide", python3=show), (0, "", output, decided + recorded))
         self.assertEqual(self.run_step("decide", "Decide", python3="echo part; exit 2"), (2, "", "", ""))
 
     @unittest.skipUnless(shutil.which("jq"), "the filters need jq")
@@ -340,10 +430,11 @@ class Workflow(unittest.TestCase):
             artifact(6, 26, expired=True),
         ]
         ours = ".github/workflows/decide.yml"
+        last = self.events[-1]
         runs = {
             1: ("issue_comment", ours),
-            2: ("issue_comment", f"{ours}@refs/heads/main"),
-            3: ("issue_comment", ours),
+            2: (last, f"{ours}@refs/heads/main"),
+            3: ("pull_request", ours),
             4: ("workflow_dispatch", ours),
             5: ("issue_comment", ".github/workflows/other.yml"),
             6: ("issue_comment", ours),
@@ -373,31 +464,88 @@ printf '%s' "$answer" | jq -r "$last" """
         self.assertNotEqual(self.run_step("decide", "Get the last record", gh="exit 1")[0], 0)
 
     def test_the_record_that_was_written_is_kept(self):
-        steps = {step.get("name"): step for step in WORKFLOW["jobs"]["decide"]["steps"]}
+        steps = {step.get("name"): step for step in self.workflow["jobs"]["decide"]["steps"]}
         kept, fetched = steps["Keep the record"]["with"], steps["Get the last record"]["env"]["NAME"]
         self.assertEqual(kept["name"], fetched)
         self.assertEqual(kept["path"], "${{ runner.temp }}/policy-decisions.json")
         self.assertEqual(list(steps)[-3:], ["Get the last record", "Decide", "Keep the record"])
 
     def test_a_missing_state_is_published_too(self):
-        show = 'printf "%s\\n" "$@"'
-        with mock.patch.dict(os.environ, {"TEXT": "### $(touch x) `id`\n@file"}):
-            code, out, *_ = self.run_step("publish", "Publish", gh=show)
+        show, text = 'printf "%s\\n" "$@"', "### $(touch x) `id`\n@file"
+        code, out, *_ = self.run_step("publish", "Publish", {"TEXT": text, "DECIDED": "true"}, gh=show)
         self.assertEqual(code, 0)
-        self.assertIn("repos/example/shop/issues/42/comments\n-f\nbody=### $(touch x) `id`\n@file\n", out)
-        out = self.run_step("publish", "Publish", gh=show)[1]
+        self.assertIn(f"repos/example/shop/issues/42/comments\n-f\nbody={text}\n", out)
+        out = self.run_step("publish", "Publish", {"DECIDED": "false"}, gh=show)[1]
         self.assertIn("body=### Policy decisions: not possible. No finding counts as approved.", out)
 
     def test_only_the_job_without_policies_can_write(self):
-        jobs = WORKFLOW["jobs"]
-        self.assertEqual(WORKFLOW["permissions"], {})
+        jobs = self.workflow["jobs"]
+        self.assertEqual(self.workflow["permissions"], {})
         self.assertEqual(
             jobs["decide"]["permissions"],
             {"actions": "read", "contents": "read", "pull-requests": "read"},
         )
         self.assertEqual(jobs["publish"]["permissions"], {"pull-requests": "write"})
-        self.assertEqual(list(WORKFLOW[True]), ["issue_comment"])  # YAML 1.1 reads the key `on` as true.
-        self.assertIn(" ".join(jobs["decide"]["if"].split()), " ".join(WORKFLOW["concurrency"]["group"].split()))
+
+    def test_github_takes_the_file_from_the_default_branch(self):
+        self.assertEqual(sorted(self.workflow[True]), sorted(self.events))  # YAML 1.1 reads the key `on` as true.
+        first = next(iter(self.workflow["jobs"].values()))
+        group = self.workflow["concurrency"]["group"]
+        self.assertIn(" ".join(first["if"].split()), " ".join(group.split()))
+
+
+class RequiredWorkflow(Workflow):
+    workflow, events = REQUIRED, ("issue_comment", "pull_request_target")
+    # Stands in for `gh`: the head commit for a read, and the fields of anything that is written.
+    gh = f"""case "$*" in
+"api repos/example/shop/pulls/42 --jq .head.sha") echo {HEAD} ;;
+*) printf '%s\\n' "$@" ;;
+esac"""
+
+    def written(self, code, out, *_):
+        """Where a status goes, and its fields."""
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertEqual(lines[:2], ["api", "--silent"])
+        return lines[2], dict(line.split("=", 1) for line in lines[3:] if line != "-f")
+
+    def test_a_run_blocks_the_merge_before_it_reads_anything(self):
+        path, fields = self.written(*self.run_step("start", "Block the merge until there is a result", gh=self.gh))
+        self.assertEqual(path, f"repos/example/shop/statuses/{HEAD}")
+        self.assertEqual((fields["context"], fields["state"]), ("policy-decisions", "pending"))
+        self.assertEqual(fields["target_url"], "https://github.example/example/shop/actions/runs/7")
+        self.assertEqual(self.workflow["jobs"]["decide"]["needs"], "start")
+        self.assertNotEqual(self.run_step("start", "Block the merge until there is a result", gh="exit 1")[0], 0)
+
+    def test_the_status_goes_to_the_commit_that_was_judged(self):
+        given = {"STATE": "success", "SHA": OLD, "DESCRIPTION": "$(id) 2 approved", "DECIDED": "true"}
+        path, fields = self.written(*self.run_step("publish", "Set the status", given, gh=self.gh))
+        self.assertEqual(path, f"repos/example/shop/statuses/{OLD}")
+        self.assertEqual((fields["context"], fields["state"]), ("policy-decisions", "success"))
+        self.assertEqual(fields["description"], "$(id) 2 approved")
+
+    def test_without_a_decision_of_this_attempt_the_status_is_an_error(self):
+        # A failed job can have outputs, and so has an earlier attempt when somebody runs the last job alone again.
+        for given in ({"STATE": "success", "SHA": OLD, "DESCRIPTION": "2 approved"}, {"STATE": "", "SHA": "", "DESCRIPTION": ""}):
+            path, fields = self.written(*self.run_step("publish", "Set the status", given | {"DECIDED": "false"}, gh=self.gh))
+            self.assertEqual((path, fields["state"]), (f"repos/example/shop/statuses/{HEAD}", "error"))
+            self.assertEqual(fields["description"], "No result. See the log of the run.")
+        job = self.workflow["jobs"]["publish"]
+        self.assertIn("needs.decide.result == 'success' &&", job["env"]["DECIDED"])
+        self.assertIn("needs.decide.outputs.attempt == github.run_attempt", job["env"]["DECIDED"])
+        # It runs when one of the jobs before it failed, and a canceled run stays pending.
+        self.assertEqual(job["if"], "${{ !cancelled() && needs.start.result != 'skipped' }}")
+
+    def test_only_the_job_without_policies_can_write(self):
+        jobs = self.workflow["jobs"]
+        self.assertEqual(self.workflow["permissions"], {})
+        self.assertEqual({name for name in jobs if "write" in jobs[name]["permissions"].values()}, {"start", "publish"})
+        self.assertEqual(jobs["decide"]["permissions"], APPROVALS["jobs"]["decide"]["permissions"])
+        # Only the job that cannot write runs something else than `gh`, and nothing checks out the pull request.
+        uses = {name: [step["uses"].split("@")[0] for step in jobs[name]["steps"] if "uses" in step] for name in jobs}
+        self.assertEqual((uses["start"], uses["publish"]), ([], []))
+        checkout, = [step["with"] for step in jobs["decide"]["steps"] if step.get("uses", "").startswith("actions/checkout@")]
+        self.assertEqual(checkout["repository"], "ppsudipta/HTTP-Release-Gate")
 
 
 if __name__ == "__main__":

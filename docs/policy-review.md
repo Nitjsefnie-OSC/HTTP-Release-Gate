@@ -632,6 +632,7 @@ A guardrail file from the pull request is worth nothing: whoever loosens `gate.y
 
 - Have changes of `guardrails.yml` and `.github/workflows` approved with [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners). A loosened guardrail counts as soon as it is merged.
 - The check is about the default branch at that moment. As a required check, use it with branches that have to be up to date before a merge.
+- On a public repository, GitHub blocks its event until you [allow it](#allow-the-events-of-a-trusted-workflow).
 - It needs the proposed v1.2.0 release, the first one with `review guardrails`: wait for it, or use a trusted source build.
 
 ## Show the result on a CI job page
@@ -701,7 +702,7 @@ Each command gets a new comment with the state of all findings, for the commit t
 
 What it does not do:
 
-- It is no required check and approves no deployment. A pull request with a pending finding can be merged.
+- It is no required check and approves no deployment. A pull request with a pending finding can be merged, unless you [require the decisions](#require-the-decisions-before-a-merge).
 - A deleted `reject` blocks no longer, but it does not bring back an approval that it had overruled: see [the record](#keep-a-record-of-the-decisions).
 - It reads comments of the conversation only, not reviews or comments on lines of the diff.
 
@@ -742,11 +743,78 @@ User 12 rejected the removed p99 limit and took that back. A new commit then end
 
 What the record cannot do:
 
-- **It is not tamper-proof.** Artifacts cannot be edited, but everybody with write access can delete them. The next run then starts a new record from the comments that are left, and calls the earlier one missing unless every trace of it is gone too. The workflow continues only a record that a run of this same file on a comment has made, since a pull request can add a workflow that uploads one with the same name.
+- **It is not tamper-proof.** Artifacts cannot be edited, but everybody with write access can delete them. The next run then starts a new record from the comments that are left, and calls the earlier one missing unless every trace of it is gone too. The workflow continues only a record that a run of this same file on the default branch has made, since a pull request can add a workflow that uploads one with the same name.
 - **It ends with the artifact.** GitHub keeps artifacts for 90 days unless the repository sets another time. Every command on the pull request makes a new one with the whole history. Save the last one elsewhere to keep it longer.
 - **It is not private.** Everybody who can read the repository can download it.
 - **It sees what a run sees.** A push starts no run, so an invalidation is recorded at the next command, and a comment that was written and deleted between two runs is missing.
 - It holds decisions on findings only. It infers none from a green check, and says nothing about a release test or a deployment.
+
+### Require the decisions before a merge
+
+The workflow above only reports. [This one](../examples/github-policy-required.yml) also sets the commit status `policy-decisions` on the head commit, which a ruleset can require. It is optional, takes its rules and reviewers from the default branch, and leaves every other check in force. It never merges, approves a review or deploys.
+
+| Status | When |
+| --- | --- |
+| `success` | No weakened rule, so an unchanged or stricter policy too, or every finding is approved |
+| `pending` | A finding waits for a reviewer, or a run is under way |
+| `failure` | A finding is rejected, or [`guardrails.yml`](#hold-a-policy-to-trusted-guardrails) of the default branch is violated. No approval of a finding changes a violation, only an active [exception](#exceptions-for-a-limited-time) does. |
+| `error` | No result: a policy, a guardrail or the list of reviewers is missing or invalid, the policies cannot be compared or have a merge conflict, or GitHub's answer was incomplete |
+
+1. Use the file **in place of** `github-policy-approvals.yml`, with the same setup. Keep the name of the file if you already have that one: the records of open pull requests then go on. Under another name, earlier approvals need a fresh decision. `gate.yml` has to be on the default branch.
+2. On a public repository, [allow its events](#allow-the-events-of-a-trusted-workflow) first.
+3. Run it on one pull request, since GitHub offers a check as required once it has seen it.
+4. Add a [ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository) for the default branch with **Require status checks to pass**, the check `policy-decisions` and **Require branches to be up to date before merging**. Without the last one, a pull request keeps its `success` after a limit, a guardrail or a reviewer changed on the default branch.
+5. Have changes of `.github/workflows`, the list of reviewers, `guardrails.yml` and `exceptions.yml` approved with [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
+
+**When it runs:** a new or reopened pull request, a new commit, a new base branch, and every `/policy` command, also an edited or deleted one. Each run sets `pending` before it reads anything, so one that dies or is canceled leaves the merge blocked. The result belongs to the commit that was judged. A new commit starts without a status.
+
+**Who can set the status.** GitHub lets everybody with write access set any commit status, also from a workflow in their own branch. With the `GITHUB_TOKEN` of the example, the check stops pull requests from forks and mistakes, but not a colleague who forges it. Use a GitHub App of your own against that:
+
+1. [Register an app](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) with the repository permissions **Commit statuses: write** and **Pull requests: read**, and install it on this repository only.
+2. Keep its private key in an [environment](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments) named `policy-status` whose deployment branches are limited to the default branch. A workflow of another branch cannot read it there.
+3. Give the jobs `start` and `publish` the line `environment: policy-status` and this first step, and set `GH_TOKEN` to `${{ steps.app.outputs.token }}` in the two steps that set the status:
+
+   ```yaml
+   - uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+     id: app
+     with:
+       client-id: ${{ vars.POLICY_APP_CLIENT_ID }}
+       private-key: ${{ secrets.POLICY_APP_PRIVATE_KEY }}
+       permission-pull-requests: read
+       permission-statuses: write
+   ```
+
+4. Select the app as the [expected source](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets#require-status-checks-to-pass-before-merging) of the check.
+
+What it cannot do:
+
+- **Stop those who can change the rules.** Administrators can edit or disable a ruleset, and whoever is on its bypass list can merge. Keep that list empty.
+- **Work with a merge queue.** The commits of a queue get no status, so nothing in it is merged.
+- **Run without an event.** A push or a pull request that a workflow makes with `GITHUB_TOKEN` starts no run: the merge stays blocked until somebody comments `/policy findings`. While the workflow is disabled, the last status stays. An exception that expires is noticed in the next run, or by the [daily workflow](../examples/github-guardrail-exceptions.yml).
+- **Take back a merge.** Between a `reject` and its run, a few seconds pass in which an earlier `success` still counts.
+- **Tell two pull requests with the same head commit apart.** They share the status, and the last run counts.
+- **Count a reviewer who updates the branch.** The button **Update branch** makes them the author of a commit, so somebody else has to press it.
+
+Do not use it on GitHub Enterprise Server before 3.20: there, `pull_request_target` takes the workflow from the base branch of the pull request, which need not be the default branch.
+
+### Allow the events of a trusted workflow
+
+On public repositories, GitHub [blocks `pull_request_target` by default](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target), since many workflows run code of a pull request with it. The examples here only read it as data. Without permission, each run ends at once as a startup failure, and a required check stays missing, so the merge is blocked until somebody comments `/policy findings`.
+
+An [Actions policy](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution) allows the event for one file and leaves every other workflow as it is. An administrator adds it under **Settings**, **Actions**, **Policies**, or with this command for the file `.github/workflows/policy-required.yml`:
+
+```sh
+gh api repos/OWNER/REPOSITORY/actions/policies --input - <<'END'
+{
+  "name": "policy-decisions",
+  "enforcement": "active",
+  "conditions": {"workflow_path": {"include": [".github/workflows/policy-required.yml"], "exclude": []}},
+  "rules": [{"type": "restrict_action_events", "parameters": {"allowed_events": ["pull_request_target", "issue_comment"]}}]
+}
+END
+```
+
+For the [guardrail workflow](#where-the-guardrails-come-from), name its file and allow `pull_request_target` alone.
 
 ## Planned policy intelligence features (not implemented)
 
