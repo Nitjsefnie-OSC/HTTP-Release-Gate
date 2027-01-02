@@ -1,5 +1,7 @@
 """Native offline report reconciliation, with no public endpoints."""
 import json
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -159,6 +161,20 @@ class ReconcileTests(unittest.TestCase):
             self.invoke(0, "BLOCK")
             self.mutate_xml(lambda root: root.remove(root[0]))
             self.invoke(1, "missing", "count")
+
+    def test_live_identity_collision_demo(self):
+        root = Path(__file__).resolve().parents[1]
+        demo = root / "examples" / "junit-identity-check" / "demo.py"
+        result = subprocess.run(
+            [sys.executable, "-B", str(demo)], cwd=root, check=False,
+            capture_output=True, text=True, encoding="utf-8", timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stderr, "")
+        self.assertEqual(result.stdout.splitlines(), [
+            "duplicate: gate=1 (block), reconcile=2 (duplicate JSON case ID)",
+            "distinct: gate=1 (block), reconcile=0 (agree on BLOCK)",
+        ])
 
     def test_xml_bounds_and_encoding(self):
         self.reports([row("a")], decision="pass")
