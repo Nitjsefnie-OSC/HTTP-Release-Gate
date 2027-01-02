@@ -83,6 +83,17 @@ The result lists every finding with its state, and is `ALL_APPROVED` only when e
 
 **No decision comes from a store.** Each run reads all comments and works out the state anew. The record of #173 can only take an approval away. An event that arrives twice, late or in another order changes nothing, and two runs that read the same comments come to the same result.
 
+## No durable history
+
+**There is no durable audit history of the decisions.** A comment is the only source of a decision, and people can edit and delete comments:
+
+| Deleted comment | What counts afterwards |
+| --- | --- |
+| `approve` | The reviewer's command before it, if there is one. Otherwise the reviewer has no decision |
+| `reject` or `revoke` | The same, so an approval that it had overruled would count again. If a run has recorded the deleted command, that approval no longer counts and has to be given again in a new comment |
+
+The [record](../policy-review.md#keep-a-record-of-the-decisions) of #173 notices such a deletion, but it is no archive. It is a workflow artifact: GitHub deletes it after 90 days unless the repository sets another time, and everybody with write access can delete it earlier. A command that was written and deleted between two runs is never in it. Who needs the history for longer has to save the artifact elsewhere.
+
 ## Trust boundary
 
 | Part | Comes from | Can the pull request change it? |
@@ -161,9 +172,9 @@ Each case also runs with every comment delivered twice and in another order, and
 2. The deciding function, the fixture and the cases above.
 3. An example workflow, tried on a disposable repository, with the setup and its limits in the documentation.
 
-## Questions to settle
+## Questions, and what holds now
 
-1. **Unit:** is one weakened rule the right finding, or should it be one endpoint, as in the report today? With endpoints, step 1 falls away, but one approval can hide several rules.
-2. **Base:** #172 asks for the exact base revision. This proposal binds the content of the base policy instead, since the exact commit would end every decision with each merge into the default branch. Is that strict enough?
-3. **Rejection:** may one reviewer block a finding until they revoke it or leave the list? The alternative, the last decision of anybody, lets an approval hide a rejection.
-4. **Commit authors:** should a reviewer who pushed a commit to the pull request lose their vote, as proposed?
+1. **Base:** decisions are bound to the exact head commit, the content of the base policy and the report. The exact base commit is not in the ID, since it would end every decision with each merge into the default branch.
+2. **Rejection:** one reviewer blocks a finding until they revoke it or leave the list. If the last decision of anybody counted, an approval could hide a rejection.
+3. **Unit:** one finding is one weakened rule, not one endpoint, where one approval could hide several rules.
+4. **Commit authors:** a reviewer who pushed a commit to the pull request has no vote on it.
