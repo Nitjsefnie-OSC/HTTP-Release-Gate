@@ -41,7 +41,11 @@ def versioned(report, args):
     if "endpoints" in report:
         if "readiness" in report:
             result["readiness"] = {key: report["readiness"][key] for key in ("outcome", "attempts")}
-        return dict(result, kind="suite", checks=[summary(row) for row in report["endpoints"]])
+        if "deadline" in report:
+            result["deadline"] = {key: report["deadline"][key] for key in ("limit_ms", "outcome")}
+        checks = [{**summary(row), **({"completion": row["completion"]} if "completion" in row else {})}
+                  for row in report["endpoints"]]
+        return dict(result, kind="suite", checks=checks)
     settings = {"method": args.method, "https": args.https, "keep_alive": args.keep_alive,
                 "workers": args.concurrency or 1, "timeout_ms": args.timeout_ms or 2000}
     if args.deadline_ms is not None:

@@ -22,6 +22,12 @@
       "maximum": 60000,
       "default": 2000
     },
+    "suite-deadline-ms": {
+      "description": "Total time in milliseconds for readiness and all endpoints together. When it is reached, the suite is blocked and the rest is not requested.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 3600000
+    },
     "readiness": {
       "description": "One check before the first measured request. If it never succeeds, the suite is blocked and no endpoint is measured.",
       "type": "object",

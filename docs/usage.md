@@ -15,7 +15,7 @@ native suite reports produced by `--config gate.yml --format json --junit gate.x
 Each endpoint must have an explicit, unique, non-sensitive name: 1–64 ASCII
 letters, digits, periods, underscores or hyphens, starting with a letter or digit.
 The name `readiness` and positional `endpoint-N` names (where N is digits) are
-reserved. Neither array order nor an unnamed endpoint establishes identity.
+reserved, and `suite-deadline` in a suite with a deadline. Neither array order nor an unnamed endpoint establishes identity.
 This command does not accept `json-v1`, single checks, multi-suite JUnit files,
 or arbitrary third-party XML formats. It does not change either serializer.
 
@@ -41,10 +41,12 @@ the declared JUnit counts.
   inputs outside the resource limits.
 
 Each UTF-8 input is limited to 64 KiB and 20 endpoint cases, plus at most one
-readiness case. The command rejects DTD/entity declarations and never makes
+readiness and one suite deadline case. The command rejects DTD/entity
+declarations and never makes
 network requests or writes files. If readiness failed, the endpoint decisions
 in JSON are BLOCK with no measurements; JUnit must record one failed readiness
-case and the endpoints as skipped. The comparison counts testcases, not HTTP
+case and the endpoints as skipped. Endpoints that the suite deadline kept from
+starting are skipped in the same way. The comparison counts testcases, not HTTP
 samples. It compares the declared gate verdict even in report-only mode,
 without re-evaluating policy, provenance, or deployment approval. Diagnostics
 show validated anonymous IDs and counts, not request data or error bodies.
@@ -204,7 +206,7 @@ At least 49 of 50 requests must succeed and the 48th fastest request must comple
 3. Compare the exact success count against the configured minimum. Equality passes.
 4. Measure every work attempt from connection setup through completion, including failures. For an expected status this includes reading the body and any JSON validation. With the default connection settings, unexpected responses stop at the headers. Exclude readiness. Sort durations and take rank `ceil(0.95 × count)`. Below 20 samples this is the maximum. Compare before rounding. Equality passes.
 
-The default timeout is two seconds per blocking socket operation. Bound a whole attempt with [`deadline-ms`](#limit-a-slow-response), and set a separate total job deadline. A small sequential sample can catch a regression but cannot establish long-term availability. See the [worked latency budget guide](latency-budget.md) for the effect of sample size and the limit boundary.
+The default timeout is two seconds per blocking socket operation. Bound a whole attempt with [`deadline-ms`](#limit-a-slow-response), bound a whole YAML suite with [`suite-deadline-ms`](#limit-the-time-of-a-whole-suite), and set a separate total job deadline. A small sequential sample can catch a regression but cannot establish long-term availability. See the [worked latency budget guide](latency-budget.md) for the effect of sample size and the limit boundary.
 
 ## Limit a slow response
 
@@ -478,7 +480,7 @@ endpoints:
 
 Every route is checked in order, even after a block. Each must meet its own thresholds. The output uses endpoint numbers in file order to avoid disclosing URLs or expected values. A failed policy exits 1. Invalid configuration exits 2 before sending traffic. Files must fit in 64 KiB. Duplicate keys, anchors, aliases, explicit tags and unknown options are rejected.
 
-The top-level port and endpoints are required, and [readiness](#wait-for-startup-once) is optional. Each endpoint needs a route. Optional `expect-content-type`, `require-header`, `name` (non-sensitive label for reports), `expect-status` (integer or list of status codes), `max-p99-ms` (1 to 3600000 ms), and `max-error-pct` (0 to 99.99%, up to two decimal places; cannot be combined with `min-pct` on the same endpoint) are supported per endpoint. Defaults are 20 samples and 95% minimum success. Endpoint timeout overrides the file timeout. The optional p95 budget ranges from 1 to 3600000 ms. Nearest-rank p99 selects index `(99 * N - 1) // 100`, so for fewer than 100 samples it equals the slowest attempt. Suite mode supports `--https`, `--ca-file`, `--keep-alive`, `--html`, text, JSON, Markdown and JUnit. Use single-check mode for authenticated calls, POST and comparisons.
+The top-level port and endpoints are required, and [readiness](#wait-for-startup-once) and [`suite-deadline-ms`](#limit-the-time-of-a-whole-suite) are optional. Each endpoint needs a route. Optional `expect-content-type`, `require-header`, `name` (non-sensitive label for reports), `expect-status` (integer or list of status codes), `max-p99-ms` (1 to 3600000 ms), and `max-error-pct` (0 to 99.99%, up to two decimal places; cannot be combined with `min-pct` on the same endpoint) are supported per endpoint. Defaults are 20 samples and 95% minimum success. Endpoint timeout overrides the file timeout. The optional p95 budget ranges from 1 to 3600000 ms. Nearest-rank p99 selects index `(99 * N - 1) // 100`, so for fewer than 100 samples it equals the slowest attempt. Suite mode supports `--https`, `--ca-file`, `--keep-alive`, `--html`, text, JSON, Markdown and JUnit. Use single-check mode for authenticated calls, POST and comparisons.
 
 ### Wait for startup once
 
@@ -499,6 +501,33 @@ The gate sends a GET without credentials until `/ready` answers HTTP 200, here a
 If no attempt succeeds, the suite is blocked and no endpoint is requested. Reports say `Readiness failed after 5 attempts (http_503). No endpoint was measured.` Each endpoint keeps the decision `block`, with 0 samples and no rate or latency. JUnit has a failed test case `readiness` and marks the endpoints as skipped. With `--report-only` the exit code is 0, as for any block.
 
 Readiness answers whether the service has started. It is never timed and has no part in any endpoint's count, success rate or latency. To hold a health route to limits after startup, list it under `endpoints`; the same route can be in both places.
+
+### Limit the time of a whole suite
+
+`timeout-ms` bounds one socket operation, so a slow service can hold a job for as long as readiness, every sample and every endpoint take together. `suite-deadline-ms` bounds all of it by one clock:
+
+```yaml
+port: 8001
+timeout-ms: 2000
+suite-deadline-ms: 30000
+readiness:
+  route: /ready
+  retries: 10
+endpoints:
+  - route: /products
+    samples: 50
+  - route: /orders
+```
+
+The clock starts before the first readiness request, or before the first endpoint without readiness. Every wait and every socket operation gets at most the time that is left, and when nothing is left the request that is running is ended and no other is sent. The suite is then blocked with exit 1, also when every sample so far passed. Writing the reports comes after that. The value is 1 to 3600000 ms, and without the key there is no limit.
+
+Reports keep work that was cut off apart from failures of the service:
+
+- **Completed** endpoints keep their own decision.
+- A **`partial`** endpoint was running. It is blocked, and its success rate and latency cover only the samples that finished. The request that the gate ended is counted neither as a success nor as a failure.
+- A **`not_started`** endpoint was never requested. It has 0 samples, no rate and no latency.
+
+JSON and `json-v1` have `completion` on such an endpoint and `deadline` on the suite. JUnit has a test case `suite-deadline`, which fails when the deadline was reached, and marks endpoints that were not started as skipped. If the time runs out during readiness, readiness fails and no endpoint is requested.
 
 ### Editor completion and validation
 
@@ -603,7 +632,7 @@ http-release-gate --port 8001 --route /api/products --check-shape shape.json --i
 
 Review `shape.json` before committing it, because field names themselves (such as dynamic IDs used as object keys) can be sensitive.
 
-The socket timeout is 1–60000 milliseconds per blocking operation, including readiness, with a default of 2000. A timeout counts as a transport error. Set a separate CI job deadline. JUnit writes one test case per check and refuses to overwrite a file. Archive the XML even on failure.
+The socket timeout is 1–60000 milliseconds per blocking operation, including readiness, with a default of 2000. A timeout counts as a transport error. Set [`suite-deadline-ms`](#limit-the-time-of-a-whole-suite) for a whole suite and a separate CI job deadline. JUnit writes one test case per check and refuses to overwrite a file. Archive the XML even on failure.
 
 ### Check distinct JUnit endpoint identities
 

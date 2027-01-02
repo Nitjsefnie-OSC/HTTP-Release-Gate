@@ -102,12 +102,20 @@ def parse_readiness(cfg):
                      integer(row.get("delay-ms", 250), "readiness delay-ms", 5000, 50))
 
 
+def parse_suite_deadline(cfg):
+    """The optional total time in milliseconds for readiness and all endpoints together."""
+    if "suite-deadline-ms" not in cfg:
+        return None
+    return integer(cfg["suite-deadline-ms"], "suite-deadline-ms", 3600000)
+
+
 def parse_policy(cfg):
-    if type(cfg) is not dict or set(cfg) - {"port", "timeout-ms", "readiness", "endpoints"}:
-        raise ValueError("expected port, optional timeout-ms, optional readiness and endpoints")
+    if type(cfg) is not dict or set(cfg) - {"port", "timeout-ms", "suite-deadline-ms", "readiness", "endpoints"}:
+        raise ValueError("expected port, optional timeout-ms, suite-deadline-ms and readiness, and endpoints")
     port = integer(cfg.get("port"), "port", 65535)
     timeout = integer(cfg.get("timeout-ms", 2000), "timeout-ms", 60000)
     parse_readiness(cfg)
+    parse_suite_deadline(cfg)
     rows = cfg.get("endpoints")
     if type(rows) is not list or not 1 <= len(rows) <= 20:
         raise ValueError("provide 1 to 20 endpoints")
@@ -195,26 +203,31 @@ def parse_endpoint(row, timeout):
                     expected_type, max_p99, max_error_bps)
 
 
-def write_junit(filename, reports, readiness=None):
-    """One test case per check. With a suite's readiness there is one more, and work that it stopped is skipped."""
+def write_junit(filename, reports, readiness=None, deadline=None):
+    """One test case per check. A suite's readiness and deadline each add one, and work that they stopped is skipped."""
     ready = readiness is None or readiness["outcome"] == "ok"
-    failed = sum(item["decision"] != "pass" for item in reports) if ready else 1
-    root = ET.Element("testsuite", name="HTTP Release Gate", tests=str(len(reports) + (readiness is not None)),
-                      failures=str(failed), errors="0", skipped=str(0 if ready else len(reports)))
+    root = ET.Element("testsuite", name="HTTP Release Gate")
     if readiness is not None:
         case = ET.SubElement(root, "testcase", classname="http_release_gate", name="readiness")
         if not ready:
             ET.SubElement(case, "failure", message=readiness["explanation"]).text = json.dumps({readiness["outcome"]: readiness["attempts"]})
+    if deadline is not None:
+        case = ET.SubElement(root, "testcase", classname="http_release_gate", name="suite-deadline")
+        if deadline["outcome"] != "ok":
+            ET.SubElement(case, "failure", message=deadline["explanation"])
     for index, item in enumerate(reports, 1):
-        if not ready:
-            case = ET.SubElement(root, "testcase", classname="http_release_gate",
-                                 name=item.get("name") or f"endpoint-{index}")
-            ET.SubElement(case, "skipped", message="Not measured: readiness failed")
+        name = item.get("name") or f"endpoint-{index}"
+        if not ready or item.get("completion") == "not_started":
+            case = ET.SubElement(root, "testcase", classname="http_release_gate", name=name)
+            reason = "the suite deadline was reached" if ready else "readiness failed"
+            ET.SubElement(case, "skipped", message=f"Not measured: {reason}")
             continue
-        case = ET.SubElement(root, "testcase", classname="http_release_gate",
-                             name=item.get("name") or f"endpoint-{index}",
+        case = ET.SubElement(root, "testcase", classname="http_release_gate", name=name,
                              time=str(sum(item["durations_ms"]) / 1000))
         if item["decision"] != "pass":
             ET.SubElement(case, "failure", message=item["explanation"]).text = json.dumps(item["outcomes"])
+    for key, count in (("tests", len(root)), ("failures", len(root.findall("testcase/failure"))), ("errors", 0),
+                       ("skipped", len(root.findall("testcase/skipped")))):
+        root.set(key, str(count))
     with open(filename, "xb") as output:
         ET.ElementTree(root).write(output, encoding="utf-8", xml_declaration=True)

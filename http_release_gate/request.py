@@ -13,6 +13,7 @@ from .shape import FIELD_TYPES, matches_field_type
 class Request:
     timeout_ms: int = 2000
     deadline_ms: int | None = None
+    suite_end: float | None = None  # time.monotonic() at which the whole suite has to be done
     expected: tuple = ()
     expected_statuses: tuple[int, ...] = (200,)
     min_items: int | None = None

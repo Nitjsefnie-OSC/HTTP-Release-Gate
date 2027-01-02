@@ -172,10 +172,10 @@ def k6(config, count, groups=None):
 
 
 def load_native(path):
-    """The port with the readiness section, the endpoints and their policies, each in the supported subset."""
+    """The port with the readiness section and the suite deadline, the endpoints and their policies, each in the supported subset."""
     # Use the native YAML parser, then narrow the scope to GETs with the response checks in CHECKS.
     from http_release_gate.environments import effective
-    from http_release_gate.suite import parse_policy, parse_readiness, read_yaml
+    from http_release_gate.suite import parse_policy, parse_readiness, parse_suite_deadline, read_yaml
 
     data = read_yaml(str(path))
     port, endpoints = parse_policy(data)
@@ -204,7 +204,7 @@ def load_native(path):
         shape = (ep.expected_type, ep.min_items, ep.max_items)
         checks = dict(zip(CHECKS, (ep.expected_statuses, ep.content_type, ep.required_header, ep.key, *shape)))
         policies.append(Policy("hrg", ep.samples, rules, minimum, checks, applied=effective(ep)))
-    return (port, parse_readiness(data)), endpoints, policies
+    return (port, parse_readiness(data), parse_suite_deadline(data)), endpoints, policies
 
 
 def same_form(before, after):

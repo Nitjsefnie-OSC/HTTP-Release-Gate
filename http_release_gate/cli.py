@@ -24,6 +24,7 @@ from .report import (
     markdown_suite_report,
     percent,
     readiness_summary,
+    suite_deadline_summary,
     warm_up_summary,
 )
 from .request import (
@@ -46,7 +47,7 @@ from .shape import (
     matches_field_type,
     save_shape,
 )
-from .suite import assertion, integer, parse_policy, parse_readiness, read_yaml, write_junit
+from .suite import assertion, integer, parse_policy, parse_readiness, parse_suite_deadline, read_yaml, write_junit
 
 VERSION = "1.1.0"
 
@@ -104,8 +105,10 @@ def _match_header(values: list[str], actual: object) -> str | None:
 
 def _make_connection(port: int, request: Request) -> HTTPConnection:
     timeout = request.timeout_ms / 1000
-    if request.deadline_ms is not None or request.phase_timings:
+    if request.deadline_ms is not None or request.suite_end is not None or request.phase_timings:
         deadline = math.inf if request.deadline_ms is None else request.deadline_ms / 1000
+        if request.suite_end is not None:
+            deadline = min(deadline, request.suite_end - time.monotonic())
         return DeadlineConnection(port, timeout=timeout, deadline=deadline, tls=request.tls)
     if request.tls:
         return HTTPSConnection("127.0.0.1", port, timeout=timeout, context=request.tls)
@@ -292,14 +295,23 @@ def parallel_samples(port, work, key, request, samples, workers, *, invalid_leng
         pool.shutdown(wait=True, cancel_futures=True)
 
 
+def out_of_time(request: Request) -> bool:
+    return request.suite_end is not None and time.monotonic() >= request.suite_end
+
+
 def wait_until_ready(port: int, route: str, request: Request, retries: int, delay_ms: int) -> tuple[str, int]:
     """Probe until the first success, retries included: the last outcome and the number of attempts."""
     # Only the work route receives credentials or a body.
-    ready_req = Request(tls=request.tls, timeout_ms=request.timeout_ms)
+    ready_req = Request(tls=request.tls, timeout_ms=request.timeout_ms, suite_end=request.suite_end)
     outcome = probe(port, route, request=ready_req)
     attempts = 1
     while outcome != "ok" and attempts <= retries:
-        time.sleep(delay_ms / 1000)
+        pause = delay_ms / 1000
+        if request.suite_end is not None:
+            pause = max(0, min(pause, request.suite_end - time.monotonic()))
+        time.sleep(pause)
+        if out_of_time(request):
+            break
         outcome = probe(port, route, request=ready_req)
         attempts += 1
     return outcome, attempts
@@ -335,6 +347,7 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
     # Workers append at most one count per attempt. Never retain array contents.
     invalid_lengths: deque[int] = deque()
     clocks: dict[int, PhaseClock] = {}
+    interrupted = False
     if request.min_items is not None or request.max_items is not None:
         probe_kwargs["invalid_lengths"] = invalid_lengths
     if request.capture_shape:
@@ -355,6 +368,8 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
         conn = _make_connection(port, request) if request.keep_alive else None
         try:
             for index in range(1, samples + 1):
+                if out_of_time(request):
+                    break
                 if request.phase_timings:
                     probe_kwargs["phases"] = clocks[index] = PhaseClock()
                 started = time.perf_counter_ns()
@@ -364,7 +379,11 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
                         conn = _make_connection(port, request)
                 else:
                     result = probe(port, work, key, read_body=True, request=request, **probe_kwargs)
-                durations.append(time.perf_counter_ns() - started)
+                elapsed = time.perf_counter_ns() - started
+                if result == "deadline_exceeded" and request.suite_end is not None:
+                    interrupted = True  # The gate ended it, so it says nothing about the service.
+                    break
+                durations.append(elapsed)
                 results[result] += 1
                 if result != "ok":
                     failures.append({"request": index, "outcome": result})
@@ -419,6 +438,9 @@ def check(port: int, ready: str | None, work: str, samples: int, min_pct: int,
                       partial=early_stopped)
         if early_stopped:
             report["reason"] = "success_impossible"
+    if request.suite_end is not None and healthy and total < samples:
+        report.update(decision="block", reason="suite_deadline", requested_samples=samples,
+                      completion="partial" if total or interrupted else "not_started")
     if warm_up:
         report["warm_up"] = {"requested": warm_up, "completed": len(warm_durations),
                              "outcomes": dict(warm_outcomes),
@@ -577,9 +599,12 @@ def run_suite(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         policy = read_yaml(args.config)
         args.port, endpoints = parse_policy(policy)
         ready = parse_readiness(policy)
+        limit_ms = parse_suite_deadline(policy)
         base = request_options(args)
     except ValueError as exc:
         parser.error(str(exc))
+    if limit_ms is not None:
+        base = replace(base, suite_end=time.monotonic() + limit_ms / 1000)
     readiness, attempts, summary = "skipped", 0, ""
     if ready is not None:
         readiness, attempts = wait_until_ready(args.port, ready.route, replace(base, timeout_ms=ready.timeout),
@@ -604,13 +629,18 @@ def run_suite(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     passed = all(r["decision"] == "pass" for r in reports)
     decision = "pass" if passed else "block"
     suite: dict[str, object] = {"decision": decision, "endpoints": reports}
+    deadline = None
     if ready is not None:
         suite["readiness"] = {"outcome": readiness, "attempts": attempts, "explanation": summary}
+    if limit_ms is not None:
+        cut = any("completion" in r for r in reports) or readiness not in ("ok", "skipped") and out_of_time(base)
+        suite["deadline"] = deadline = {"limit_ms": limit_ms, "outcome": "exceeded" if cut else "ok",
+                                        "explanation": suite_deadline_summary(limit_ms, cut, reports)}
     if args.report_only:
         suite["enforced"] = False
     if args.junit is not None:
         try:
-            write_junit(args.junit, reports, suite.get("readiness"))
+            write_junit(args.junit, reports, suite.get("readiness"), deadline)
         except OSError:
             parser.error("cannot create JUnit report")
     if args.html:
@@ -627,6 +657,8 @@ def run_suite(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     elif args.format == "text" or (args.format is None and sys.stdout.isatty()):
         if summary:
             print(summary)
+        if deadline:
+            print(deadline["explanation"])
         for i, report in enumerate(reports, 1):
             label = f"Endpoint {i} ({report['name']})" if "name" in report else f"Endpoint {i}"
             print(f"{label}\n{render(report)}")

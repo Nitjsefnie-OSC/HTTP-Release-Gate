@@ -112,6 +112,11 @@ class PolicySchemaTests(unittest.TestCase):
         ready = parse_readiness(policy({}, readiness={"route": "/ready"}))
         self.assertEqual((ready.retries, ready.delay_ms), (section["retries"]["default"], section["delay-ms"]["default"]))
 
+    def test_the_suite_deadline(self):
+        for value in VALUES:
+            if value != 100.0 or type(value) is int:  # 100.0 is a JSON integer
+                self.both(policy({}, **{"suite-deadline-ms": value}), type(value) is int and 1 <= value <= 3600000)
+
     def test_a_typo_an_invalid_status_and_a_missing_route_are_rejected(self):
         for row in ({"route": "/a", "max-p59-ms": 250}, {"route": "/a", "expect-status": 700}, {"samples": 5}):
             self.both({"port": 8001, "endpoints": [row]}, False)

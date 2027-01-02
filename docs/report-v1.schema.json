@@ -73,6 +73,13 @@
             "null"
           ],
           "minimum": 1
+        },
+        "completion": {
+          "description": "Only when the suite reached its deadline: whether this endpoint was cut short or never started. Its decision is block.",
+          "enum": [
+            "partial",
+            "not_started"
+          ]
         }
       }
     },
@@ -182,6 +189,27 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 31
+        }
+      }
+    },
+    "deadline": {
+      "description": "Only for a suite whose policy has suite-deadline-ms.",
+      "type": "object",
+      "required": [
+        "limit_ms",
+        "outcome"
+      ],
+      "properties": {
+        "limit_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        "outcome": {
+          "enum": [
+            "ok",
+            "exceeded"
+          ]
         }
       }
     },

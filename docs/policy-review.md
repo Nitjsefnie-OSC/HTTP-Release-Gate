@@ -379,7 +379,7 @@ Endpoint 3 of the proposed policy | ADDED | nothing to compare it with
 - The route identifies an endpoint, in any order. When a policy checks a route more than once, the `name` tells the entries of that route apart. Two entries with the same route and name, or both without a name, exit 2.
 - The result is `REVIEW` when it is for one endpoint, or when an endpoint was removed: the proposed policy accepts anything there. An added endpoint is listed as not compared and does not change the exit code.
 - A changed route is one removed endpoint and one added. When both policies have a single endpoint, a changed route still exits 2.
-- A changed port or `readiness` section, a changed timeout of a matched endpoint or an unsupported field in any endpoint exits 2 for the whole policy. There is no partial report.
+- A changed port, `suite-deadline-ms` or `readiness` section, a changed timeout of a matched endpoint or an unsupported field in any endpoint exits 2 for the whole policy. There is no partial report.
 - With `--json`, the results are in `endpoints` instead of `examples` and `response_examples` at the top level. An entry has the positions `base` and `proposed`, counted from 1 or `null`, the `name` if there is one, and `match`: `MATCHED`, `REMOVED` or `ADDED`. A matched one also has its own `review` and examples. A route is never printed. Two policies with one endpoint each keep the format above.
 
 ## Compare a policy with an inventory
@@ -455,7 +455,7 @@ search
 
 - **Selection:** each environment is a `NAME=FILE` argument, two to ten of them. No file is found by its name, and no environment is contacted.
 - **Identity:** endpoints are matched by their `name`. Each needs one of up to 64 letters, digits, `.`, `_` and `-` that is unique in its file; otherwise the comparison ends with exit 2. An endpoint that some environments do not have is one line, `endpoint`, and the others are still compared.
-- **Values** are what a live check applies. A default is marked as one, and a check that no environment writes down is left out. `min-pct: 99` equals `max-error-pct: 1`: both are an `error-budget` of 1%. `port` and `readiness` are not compared.
+- **Values** are what a live check applies. A default is marked as one, and a check that no environment writes down is left out. `min-pct: 99` equals `max-error-pct: 1`: both are an `error-budget` of 1%. `port`, `suite-deadline-ms` and `readiness` are not compared.
 - **Results:** `same`, `different`, `missing` where an environment with the endpoint has no such check, and `incompatible` for `expect-type`, `min-items`, `max-items` or `expect-json` on different values of `require-key`, whose numbers mean different things.
 - **Direction:** there is none. No environment is the reference, and the order of the arguments changes only the order of the columns. `strictest` names the environments with the lowest `error-budget`, `timeout-ms`, `max-p95-ms`, `max-p99-ms` or `max-items`, the highest `min-items`, or the statuses that all the others allow too. It never says which environment should be the strictest.
 - **Privacy:** limits, sample counts and statuses are printed. Routes, keys, headers, content types, types and JSON values can be private, so a report only says which environments agree: those with the same `value 1`.
@@ -564,7 +564,7 @@ Endpoints of the policy without a guardrail: 1. Nothing was checked there.
 - **Identity:** an endpoint is its exact `route`, with the query. Names and order do not matter. A route that changed is a missing endpoint, and one that a file has twice is invalid.
 - **Defaults** count as what a live check applies: a policy without `expect-status` accepts only 200, and one without `max-error-pct` and `min-pct` lets 5% of the requests fail.
 - **Not comparable** is another `require-key`, with everything that is required of its value. So is a required `expect-type` where the policy has only `min-items`, `max-items` or `expect-json`, and a required `Content-Type` header where it has only `expect-content-type`: they may ask for the same, and the report does not guess.
-- **Not covered:** `samples`, `timeout-ms`, `port` and `readiness`. A guardrail file with them is invalid. `review gate` shows a change of `samples`; make sure in the job that runs the gate that it checks the intended port. Endpoints without a guardrail are only counted.
+- **Not covered:** `samples`, `timeout-ms`, `suite-deadline-ms`, `port` and `readiness`. A guardrail file with them is invalid. `review gate` shows a change of `samples`; make sure in the job that runs the gate that it checks the intended port. Endpoints without a guardrail are only counted.
 - **Privacy:** limits and statuses are printed. Routes, keys, types, headers and JSON values are not, so a report names an endpoint by its position in each file.
 
 **Exit codes:** 0 when every requirement is met, 1 when one is not, 2 when one cannot be compared or a file is invalid, also beside a violation. `--markdown` prints a summary for a job page with the checks that are not met, and `--format json-v1` a report with a [JSON Schema](policy-guardrails-v1.schema.json). Exit 0 is about the policy alone. It is no measurement and approves no deployment.

@@ -88,6 +88,14 @@ def readiness_summary(outcome: str, attempts: int) -> str:
     return f"Readiness failed after {count} ({outcome}). No endpoint was measured."
 
 
+def suite_deadline_summary(limit_ms: int, exceeded: bool, reports: list[dict]) -> str:
+    """Whether a suite finished in its total time, and how much of it was measured if not."""
+    if not exceeded:
+        return f"The suite finished within its deadline of {limit_ms} ms."
+    done = sum(row["samples"] > 0 and "completion" not in row for row in reports)
+    return f"The suite reached its deadline of {limit_ms} ms with {done} of {len(reports)} endpoints completed."
+
+
 def explain(report):
     baseline = report.get("baseline")
     if baseline and baseline["decision"] != "pass":
@@ -105,6 +113,8 @@ def explain(report):
             target = f"port {report['port']}" if report.get("port") else "the service"
             cause = f"Could not connect to {target}. Is your app running? " + cause
         return cause + "Measured requests were skipped for this build."
+    if report.get("completion") == "not_started":
+        return "Not started: the suite deadline was reached."
     if report["decision"] == "pass":
         return "The candidate met all configured limits."
     if report.get("reason") == "p95_increase":
@@ -114,6 +124,9 @@ def explain(report):
         return (f"Success fell by {report['drop_pp']:g} percentage points. "
                 f"The allowed drop is {report['max_drop_pp']} points.")
     reasons = []
+    if report.get("completion") == "partial":
+        reasons.append(f"The suite deadline was reached after {report['samples']} of "
+                       f"{report['requested_samples']} samples, so the statistics are partial.")
     if report.get("early_stopped"):
         reasons.append(
             f"Stopped early after {report['completed_samples']} of "
@@ -267,8 +280,8 @@ def markdown_suite_report(suite: dict) -> str:
         rows.append([report.get("name") or f"Endpoint {index}", decision_label(report),
                      report["ready"], percent(report), latency(report), explain(report)])
     table = markdown_table(["Endpoint", "Decision", "Readiness", "Success", "p95", "Explanation"], rows)
-    ready = f"{suite['readiness']['explanation']}\n\n" if "readiness" in suite else ""
-    return f"**Overall decision: {decision_label(suite)}**\n\n{ready}{table}"
+    notes = "".join(f"{suite[key]['explanation']}\n\n" for key in ("readiness", "deadline") if key in suite)
+    return f"**Overall decision: {decision_label(suite)}**\n\n{notes}{table}"
 
 
 def html_report(report: dict) -> str:
@@ -295,6 +308,8 @@ def html_suite_report(suite: dict) -> str:
     if "readiness" in suite:
         ready = suite["readiness"]["explanation"]
         summary = f"{ready} {summary}" if suite["readiness"]["outcome"] == "ok" else f"{ready} Overall decision: {upper}."
+    if "deadline" in suite:
+        summary = f"{suite['deadline']['explanation']} {summary}"
     footer = ("Each tile represents one request in submission order. Underlined numbers mark failures. "
               "Gold bars mark individual requests over the p95 limit. No deployment changes were made.")
     return _render_html_shell(upper, "YAML policy suite", summary, cards, footer)

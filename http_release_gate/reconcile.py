@@ -14,6 +14,7 @@ LIMIT = 64 * 1024
 POSITIONAL = re.compile(r"endpoint-[0-9]+")
 COUNTS = ("tests", "failures", "errors", "skipped")
 VERDICTS = ("pass", "block")
+EXTRA_CASES = ("readiness", "suite-deadline")  # written beside the endpoints
 
 
 class InvalidReport(ValueError):
@@ -78,7 +79,7 @@ def _counts(statuses):
 def read_json(path):
     data = json.loads(_read(path), object_pairs_hook=_unique, parse_constant=_nonfinite,
                       parse_float=_float, parse_int=_int)
-    if (type(data) is not dict or set(data) - {"decision", "endpoints", "readiness", "enforced"}
+    if (type(data) is not dict or set(data) - {"decision", "endpoints", "readiness", "deadline", "enforced"}
             or data.get("decision") not in VERDICTS or type(data.get("endpoints")) is not list
             or not 1 <= len(data["endpoints"]) <= 20
             or "enforced" in data and type(data["enforced"]) is not bool):
@@ -91,6 +92,7 @@ def read_json(path):
         if (type(readiness) is not dict or set(readiness) != {"outcome", "attempts", "explanation"}
                 or type(readiness["outcome"]) is not str
                 or not (readiness["outcome"] in ("ok", "transport_error")
+                        or readiness["outcome"] == "deadline_exceeded" and "deadline" in data
                         or re.fullmatch(r"http_[0-9]{3}", readiness["outcome"]))
                 or type(readiness["attempts"]) is not int or not 1 <= readiness["attempts"] <= 31
                 or type(readiness["explanation"]) is not str):
@@ -98,18 +100,31 @@ def read_json(path):
         ready = readiness["outcome"]
         cases["readiness"] = "pass" if ready == "ok" else "block"
 
+    late = False
+    if "deadline" in data:
+        deadline = data["deadline"]
+        if (type(deadline) is not dict or set(deadline) != {"limit_ms", "outcome", "explanation"}
+                or type(deadline["limit_ms"]) is not int or not 1 <= deadline["limit_ms"] <= 3600000
+                or deadline["outcome"] not in ("ok", "exceeded") or type(deadline["explanation"]) is not str):
+            raise InvalidReport("invalid JSON suite deadline")
+        late = deadline["outcome"] == "exceeded"
+        cases["suite-deadline"] = "block" if late else "pass"
+
     failed_readiness = ready not in ("ok", "skipped")
     for row in data["endpoints"]:
         if (type(row) is not dict or row.get("decision") not in VERDICTS
                 or row.get("ready") != ready or type(row.get("samples")) is not int
                 or not 0 <= row["samples"] <= 100
                 or failed_readiness and (row["samples"] != 0 or row["decision"] != "block")
-                or not failed_readiness and row["samples"] == 0):
+                or "completion" in row and (row["completion"] not in ("partial", "not_started") or not late
+                                            or failed_readiness or row["decision"] != "block")
+                or not failed_readiness and row["samples"] == 0 and "completion" not in row
+                or row.get("completion") == "not_started" and row["samples"] != 0):
             raise InvalidReport("invalid JSON endpoint status or measurement state")
         name = _identity(row.get("name"), is_endpoint=True)
         if name in cases:
             raise InvalidReport(f"duplicate JSON case ID: {name}")
-        cases[name] = "skipped" if failed_readiness else row["decision"]
+        cases[name] = "skipped" if failed_readiness or row.get("completion") == "not_started" else row["decision"]
     decision = "block" if "block" in cases.values() else "pass"
     if data["decision"] != decision:
         raise InvalidReport("contradictory JSON suite verdict")
@@ -134,8 +149,8 @@ def read_junit(path):
     root = ET.fromstring(data)
     if (root.tag != "testsuite" or root.get("name") != "HTTP Release Gate"
             or set(root.attrib) != {"name", *COUNTS} or not _xml_whitespace(root.text)
-            or len(root) > 21):
-        raise InvalidReport("expected one native JUnit testsuite with at most 21 cases")
+            or len(root) > 22):
+        raise InvalidReport("expected one native JUnit testsuite with at most 22 cases")
     declared = {}
     for key in COUNTS:
         value = root.get(key, "")
@@ -153,7 +168,7 @@ def read_junit(path):
                 or not _xml_whitespace(case.text) or not _xml_whitespace(case.tail) or len(case) > 1):
             raise InvalidReport("invalid or ambiguous JUnit testcase")
         name = _identity(case.get("name"))
-        endpoint_count += name != "readiness"
+        endpoint_count += name not in EXTRA_CASES
         if endpoint_count > 20:
             raise InvalidReport("more than 20 JUnit endpoint cases")
         status = "pass"
