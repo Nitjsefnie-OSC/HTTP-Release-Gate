@@ -96,6 +96,28 @@ These items are proposed, subject to design review, security validation, compati
 
 Review the evidence for these objectives before declaring the v2.0 milestone complete. The [issue tracker](https://github.com/ppsudipta/HTTP-Release-Gate/issues) remains the source of truth for individual tasks, designs and implementation status.
 
+## Governance and optional dashboard workstreams
+
+These are proposed engineering objectives, not shipped features or fixed release commitments. The core CLI remains lightweight and usable without a server.
+
+| Workstream | Dependencies and acceptance |
+| --- | --- |
+| Verified decisions ([#293](https://github.com/ppsudipta/HTTP-Release-Gate/issues/293)) | #294–#299: authenticated reviewer identity, exact revision/evidence binding, revocation, durable tamper-evident history, independent verification and bypass resistance. Extend #172–#175 rather than replacing existing workflows. |
+| Offline dashboard ([#274](https://github.com/ppsudipta/HTTP-Release-Gate/issues/274)) | #275–#282 and #292: consume existing versioned reports, show policy impact, latency, provenance and audit limitations; render safely without network access. |
+| Optional persistent dashboard | #283–#288: threat model before implementation, bounded ingestion, storage, read-only API, retention, approval views and local-first packaging. |
+| Organizational adoption | #300–#306: policy inheritance, least privilege, identity integration design, GitHub/k6 onboarding, recovery and end-to-end governance tests. |
+| Multi-repository integrations | #289–#291 and #307–#308: access isolation, scoped CI ingestion, redacted notifications, inventory drift and opt-in diagnostics. |
+
+### Delivery order and validation
+
+1. Establish report compatibility and verified decision contracts; coordinate #275, #294 and #295.
+2. Build offline views and durable audit verification in parallel once contracts are agreed.
+3. Demonstrate a weakened rule, changed decision, authorized review, stale approval rejection and independent audit verification using synthetic evidence.
+4. Review the hosted threat model before adding persistent services or organization identity integrations. Keep existing self-hosted governance commitments and CLI behavior intact.
+5. Validate installation, upgrades, recovery, cross-repository isolation, privacy and performance before declaring the corresponding capabilities ready.
+
+Signatures prove provenance within documented trust assumptions, not deployment authorization. Missing or unverifiable approval evidence must fail closed when enforcement is explicitly enabled. Contributors should coordinate through the two epics before implementation.
+
 ## Engineering principles
 
 - **Performance first:** keep startup, policy validation, request dispatch and report generation efficient. Measure improvements rather than relying on speed claims.
