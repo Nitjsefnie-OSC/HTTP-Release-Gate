@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import subprocess
 import sys
@@ -53,18 +52,42 @@ def check_checkout(checker: Path):
     require(not status, "Use a clean, reviewed checker checkout")
 
 
-def compare(server: ThreadingHTTPServer, work: Path, checker: Path):
+def reconcile_reports(native: Path, xml: Path, duplicate: bool):
+    raw_json, raw_xml = native.read_bytes(), xml.read_bytes()
+    result = subprocess.run(
+        [sys.executable, "-B", "-m", "http_release_gate", "reconcile", str(native), str(xml)],
+        check=False, cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=30,
+    )
+    if duplicate:
+        require(result.returncode == 2 and not result.stdout and "duplicate JSON case ID: check" in result.stderr,
+                "Expected native reconciliation to reject an ambiguous JSON identity")
+        label = "duplicate JSON case ID"
+    else:
+        require(result.returncode == 0 and not result.stderr and "Reports agree: BLOCK (2 testcases)." in result.stdout,
+                "Expected native reports to agree on BLOCK")
+        label = "agree on BLOCK"
+    require(native.read_bytes() == raw_json and xml.read_bytes() == raw_xml, "Reconciliation modified a report")
+    return result.returncode, label
+
+
+def compare(server: ThreadingHTTPServer, work: Path, checker: Path | None):
     for label, second, expected in (("duplicate", "check", 1), ("distinct", "check-fail", 0)):
         policy = work / f"{label}.yml"
         xml = work / f"{label}.xml"
+        native = work / f"{label}.json"
         policy.write_text(
             f"port: {server.server_port}\nendpoints:\n"
             "  - {name: check, route: /healthy, samples: 1, min-pct: 100}\n"
             f"  - {{name: {second}, route: /failure, samples: 1, min-pct: 100}}\n", encoding="utf-8",
         )
-        gate_exit, gate = run_json(
-            ROOT, "http_release_gate", "--config", str(policy), "--format", "json", "--junit", str(xml),
+        gate_result = subprocess.run(
+            [sys.executable, "-B", "-m", "http_release_gate", "--config", str(policy),
+             "--format", "json", "--junit", str(xml)],
+            check=False, cwd=ROOT, capture_output=True, timeout=30,
         )
+        require(not gate_result.stderr, "Gate wrote unexpected stderr")
+        gate_exit, gate = gate_result.returncode, json.loads(gate_result.stdout)
+        native.write_bytes(gate_result.stdout)
         require(gate_exit == 1 and gate["decision"] == "block", "Expected the real 503 to block promotion")
         require([item["decision"] for item in gate["endpoints"]] == ["pass", "block"],
                 "Expected one passing and one blocked endpoint")
@@ -74,6 +97,11 @@ def compare(server: ThreadingHTTPServer, work: Path, checker: Path):
                 [("http_release_gate", "check"), ("http_release_gate", second)], "Unexpected native XML identity")
         require(cases[0].find("failure") is None and cases[1].find("failure") is not None,
                 "Unexpected native XML outcomes")
+        reconcile_exit, reconcile_label = reconcile_reports(native, xml, bool(expected))
+        print(f"{label}: gate={gate_exit} ({gate['decision']}), reconcile={reconcile_exit} ({reconcile_label})")
+        if checker is None:
+            continue
+
         check_exit, report = run_json(checker, "junit_collision_check", "--format", "json", str(xml))
         require(check_exit == expected and report["status"] == ("issues" if expected else "clean"),
                 "Unexpected report-identity checker result")
@@ -85,18 +113,19 @@ def compare(server: ThreadingHTTPServer, work: Path, checker: Path):
             collision = report["collisions"][0]
             require(collision["code"] == "CONFLICTING_OUTCOMES" and collision["potential_hidden_failure"] is True,
                     "Expected a potential hidden-failure group")
-        require(hashlib.sha256(xml.read_bytes()).digest() == hashlib.sha256(raw).digest(), "Checker modified XML")
+        require(xml.read_bytes() == raw, "Checker modified XML")
         print(f"{label}: gate={gate_exit} ({gate['decision']}), identity={check_exit} ({report['status']}), "
               f"unique={summary['unique_identities']}, collisions={summary['collision_groups']}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--checker", type=Path, required=True, help="Clean, reviewed JUnit Collision Check checkout")
+    parser.add_argument("--checker", type=Path, help="Optional clean, reviewed JUnit Collision Check checkout")
     args = parser.parse_args()
-    checker = args.checker.resolve()
+    checker = args.checker.resolve() if args.checker else None
     try:
-        check_checkout(checker)
+        if checker is not None:
+            check_checkout(checker)
         with tempfile.TemporaryDirectory(prefix="hrg-junit-identity-") as work, \
                 ThreadingHTTPServer(("127.0.0.1", 0), Fixture) as server:
             thread = threading.Thread(target=server.serve_forever, daemon=True)
