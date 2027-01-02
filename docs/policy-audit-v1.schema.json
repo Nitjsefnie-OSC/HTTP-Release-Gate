@@ -11,6 +11,7 @@
     "authorizes_deployment",
     "report_format",
     "check",
+    "provenance",
     "sha256",
     "review",
     "evaluations",
@@ -66,6 +67,77 @@
       ],
       "pattern": "^[A-Za-z0-9._-]{1,64}$",
       "description": "The check that the manifest or the history names, or null without a recorded run."
+    },
+    "provenance": {
+      "description": "Who signed the manifest, checked again by `audit`. Null without the manifest of one run. A signature approves nothing.",
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "properties": {
+            "status": {
+              "const": "NOT_REQUESTED"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": [
+            "status",
+            "repository",
+            "workflow",
+            "ref",
+            "repository_id",
+            "run",
+            "revision",
+            "not_checked"
+          ],
+          "properties": {
+            "status": {
+              "const": "VERIFIED"
+            },
+            "repository": {
+              "type": "string"
+            },
+            "workflow": {
+              "type": "string"
+            },
+            "ref": {
+              "type": "string"
+            },
+            "repository_id": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "run": {
+              "type": "string",
+              "pattern": "^[0-9]+$"
+            },
+            "revision": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            },
+            "not_checked": {
+              "type": "array",
+              "items": {
+                "enum": [
+                  "run",
+                  "revision"
+                ]
+              },
+              "uniqueItems": true,
+              "description": "What the signature says and no option compared."
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
     "sha256": {
       "description": "The SHA-256 of the bytes of each file. It does not say who made the file.",

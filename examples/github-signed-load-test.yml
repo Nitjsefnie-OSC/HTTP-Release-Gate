@@ -1,0 +1,66 @@
+name: Measure the checkout and sign the result
+# Save it as .github/workflows/load-test.yml, the name that producer.yml expects. It runs on the default branch only,
+# never on a pull request. github-signed-policy-review.yml reads the result.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  load-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: grafana/setup-k6-action@c47136d33d365efbeb9ae7266908b5dcf98cdece # v1
+        with:
+          k6-version: '2.4.0'
+      - name: Serve a sample JSON response on this runner # Start your own service here.
+        run: |
+          mkdir "$RUNNER_TEMP/api"
+          printf '%s\n' '{"products":[]}' > "$RUNNER_TEMP/api/products.json"
+          python3 -m http.server 8001 --bind 127.0.0.1 --directory "$RUNNER_TEMP/api" > "$RUNNER_TEMP/server.log" 2>&1 &
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8001/products.json
+      - name: Measure
+        run: k6 run --out "json=$RUNNER_TEMP/all.ndjson" load-test.js
+      - name: Write the evidence and its manifest
+        # The count is the number of requests that load-test.js has to send, never one counted in the file.
+        run: |
+          mkdir signed && cd signed
+          grep -E '"metric":"http_req_(duration|failed)"' "$RUNNER_TEMP/all.ndjson" > checkout.ndjson
+          printf '{"version": 1, "check": "checkout-smoke", "count": 20, "sha256": "%s"}\n' "$(sha256sum checkout.ndjson | cut -d ' ' -f 1)" > checkout.manifest.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: unsigned-checkout
+          path: signed/
+          if-no-files-found: error
+  sign: # A job of its own, so that neither the service nor the test can ask for a signature.
+    needs: load-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write # To get a certificate for this workflow.
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: unsigned-checkout
+          path: signed
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        id: attest
+        with:
+          subject-path: signed/checkout.manifest.json
+      - name: Keep the signature with the files
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: cp "$BUNDLE" signed/checkout.sigstore.json
+      # Everyone who can read the repository can download it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: signed-checkout
+          path: signed/
+          if-no-files-found: error

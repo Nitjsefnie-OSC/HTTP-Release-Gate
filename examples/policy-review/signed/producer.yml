@@ -1,0 +1,6 @@
+# Who may sign checkout.manifest.json: the fork in which the example workflow ran.
+version: 1
+repository: Nitjsefnie-OSC/HTTP-Release-Gate
+repository-id: 1516022579
+workflow: .github/workflows/load-test.yml
+ref: refs/heads/main

@@ -15,18 +15,22 @@ from http_release_gate.review import (
     MISMATCH,
     NAME,
     Mismatch,
+    Unproven,
     code,
     decode,
     group_option,
+    identity,
     k6,
     manifest_options,
     named_groups,
     native_suite,
     parse_manifest,
+    producer_options,
     read_config,
     require,
     review,
     review_suite,
+    signature_check,
     versioned,
 )
 
@@ -72,6 +76,8 @@ def repeat(kind, engine, files, args):
     policies, manifest = (files["base"], files["proposed"]), files.get("manifest")
     given = [option is not None for option in (manifest, args.check, args.evidence)]
     require(all(given) or not any(given))
+    verify = signature_check(args)
+    require(verify is None or (kind == REVIEW and all(given)))
     if kind == HISTORY:
         require(all(given) and args.count is None and not args.group)
         runs = read_history(manifest, args.check)
@@ -82,7 +88,8 @@ def repeat(kind, engine, files, args):
         return versioned(review_suite(matches), matches[0][0]), {}
     runs, count = {}, args.count
     if manifest is not None:
-        manifest = runs[None] = parse_manifest(read_config(manifest), args.check)
+        signed = {"provenance": verify(manifest.read_bytes())} if verify else {}
+        manifest = runs[None] = parse_manifest(read_config(manifest), args.check) | signed
         if count not in (None, manifest["count"]):
             raise Mismatch
         count = manifest["count"]
@@ -156,6 +163,7 @@ def audit(args):
         "authorizes_deployment": False,
         "report_format": kind,
         "check": args.check,
+        "provenance": rows[0]["provenance"] if kind == REVIEW and rows else None,
         "sha256": {
             name: hashlib.sha256(raw[name]).hexdigest() if name in raw else None
             for name in ("report", "base", "proposed", "manifest")
@@ -199,6 +207,8 @@ def summary(record, style):
         facts += [["Endpoints", total(counts(matches, ("MATCHED", "REMOVED", "ADDED")))]]
     if record["check"] is not None:
         facts += [["Check", style(record["check"])]]
+    if (record["provenance"] or {}).get("status") == "VERIFIED":
+        facts += [["Signed by", identity(record["provenance"], style)]]
     facts += [["Tool", f"{record['tool']['name']} {record['tool']['version']}"], ["Report", record["report_format"]]]
     yield ["Verified", ""], facts
     yield ["File", "SHA-256"], [[name, digest] for name, digest in record["sha256"].items() if digest]
@@ -254,6 +264,7 @@ def main(argv):
     p.add_argument("--evidence", type=Path, help="The evidence of that review (needs --manifest and --check)")
     group_option(p)
     manifest_options(p)
+    producer_options(p)
     p.add_argument("--release", metavar="ID", help="Release to name in the record (not verified)")
     p.add_argument("--revision", metavar="SHA", help="Full commit SHA to name in the record (not verified)")
     p.add_argument("--run", metavar="ID", help="CI run to name in the record (not verified)")
@@ -269,10 +280,13 @@ def main(argv):
     except Different:
         p.error(
             "this version finds something else in these files than the report says; no record was made. Give the "
-            "options of the review, --manifest and --check included, and use the release that wrote the report"
+            "options of the review, --manifest, --check and those for a signature included, and use the release that "
+            "wrote the report"
         )
     except Mismatch:
         p.error(MISMATCH)
+    except Unproven as error:
+        p.error(f"{error}; no record was made")
     except INVALID:
         p.error("invalid policy, manifest, evidence or option; no record was made (see docs/policy-review.md)")
     if args.format:

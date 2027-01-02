@@ -935,19 +935,34 @@ def producer_options(parser):
     parser.add_argument("--producer-revision", metavar="SHA", help="The commit that run has to have used")
 
 
-def expected_manifest(args):
-    require((args.manifest is None) == (args.check is None))
+def signature_check(args):
+    """The check of who signed the manifest, or None when no option asks for it."""
     given = [getattr(args, name) is not None for name in PRODUCER]
     require(all(given[:3]) or not any(given))
-    if args.manifest is None:
-        require(not any(given))
-        return None
-    require(args.evidence is not None)
     if not any(given):
-        return read_manifest(args.manifest, args.check, args.count)
+        return None
     from http_release_gate.provenance import verify
 
-    return read_manifest(args.manifest, args.check, args.count, lambda raw: verify(raw, args))
+    return lambda raw: verify(raw, args)
+
+
+def expected_manifest(args):
+    require((args.manifest is None) == (args.check is None))
+    verify = signature_check(args)
+    if args.manifest is None:
+        require(verify is None)
+        return None
+    require(args.evidence is not None)
+    return read_manifest(args.manifest, args.check, args.count, verify)
+
+
+def identity(m, style=str):
+    """Who signed the manifest, from a verified `provenance`."""
+    unchecked = " and ".join({"run": "the run", "revision": "the commit"}[name] for name in m["not_checked"])
+    return (
+        f"{style(m['workflow'])} of {style(m['repository'])} on {style(m['ref'])}, run {m['run']}, "
+        f"commit {m['revision']}" + (f" ({unchecked} not checked)" if unchecked else "")
+    )
 
 
 def signer(result, style=str):
@@ -955,13 +970,7 @@ def signer(result, style=str):
     m = result.get("provenance", {})
     if m.get("status") != "VERIFIED":
         return ""
-    unchecked = " and ".join({"run": "the run", "revision": "the commit"}[name] for name in m["not_checked"])
-    return (
-        f"The manifest was signed by {style(m['workflow'])} of {style(m['repository'])} on {style(m['ref'])}, "
-        f"run {m['run']}, commit {m['revision']}"
-        + (f" ({unchecked} not checked)" if unchecked else "")
-        + ". This approves nothing."
-    )
+    return f"The manifest was signed by {identity(m, style)}. This approves nothing."
 
 
 def evaluate(argv):
