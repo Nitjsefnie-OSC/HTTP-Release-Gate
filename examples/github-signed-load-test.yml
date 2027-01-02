@@ -1,6 +1,6 @@
 name: Measure the checkout and sign the result
-# Save it as .github/workflows/load-test.yml, the name that producer.yml expects. It runs on the default branch only,
-# never on a pull request. github-signed-policy-review.yml reads the result.
+# Save it as .github/workflows/load-test.yml, the name that producer.yml expects. Both jobs run on main only, also when
+# someone starts the workflow on another branch. github-signed-policy-review.yml reads the result.
 on:
   push:
     branches: [main]
@@ -8,6 +8,7 @@ on:
 permissions: {}
 jobs:
   load-test:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -40,6 +41,7 @@ jobs:
           if-no-files-found: error
   sign: # A job of its own, so that neither the service nor the test can ask for a signature.
     needs: load-test
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "HTTP Release Gate policy audit v1",
-  "description": "Output of `http-release-gate audit --format json-v1`. Every field is always present. Everything outside `supplied` was found again in the files that `sha256` names.",
+  "description": "Output of `http-release-gate audit --format json-v1`. Every field is always present, except that older records have no `provenance`. Everything outside `supplied` was found again in the files that `sha256` names.",
   "type": "object",
   "required": [
     "schema_version",
@@ -11,7 +11,6 @@
     "authorizes_deployment",
     "report_format",
     "check",
-    "provenance",
     "sha256",
     "review",
     "evaluations",
@@ -69,7 +68,7 @@
       "description": "The check that the manifest or the history names, or null without a recorded run."
     },
     "provenance": {
-      "description": "Who signed the manifest, checked again by `audit`. Null without the manifest of one run. A signature approves nothing.",
+      "description": "Who signed the manifest, checked again by `audit`. Null without the manifest of one run. Missing in a record of a version that could not check signatures: nothing is known about one. A signature approves nothing.",
       "oneOf": [
         {
           "type": "null"

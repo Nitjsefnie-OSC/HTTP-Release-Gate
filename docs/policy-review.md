@@ -197,7 +197,7 @@ CI repeats this without a network, also with changed files, another signer and a
 
 #### Two workflows for it
 
-1. [One](../examples/github-signed-load-test.yml) runs k6 on the default branch and signs the manifest in a job of its own. Save it as `.github/workflows/load-test.yml`, and replace the sample service and `load-test.js` by yours.
+1. [One](../examples/github-signed-load-test.yml) runs k6 on `main` and signs the manifest in a job of its own. Started by hand on another branch, it skips both jobs. Save it as `.github/workflows/load-test.yml`, and replace the sample service and `load-test.js` by yours. If your default branch has another name, change it under `branches`, in the `if` of both jobs and in `producer.yml`.
 2. [The other](../examples/github-signed-policy-review.yml) reviews a change of `policy/k6.json` in a pull request on that evidence. It takes `policy/producer.yml`, `policy/trusted_root.jsonl` and the base policy from the base commit. Set the repository variable `K6_SIGNED_RUN` to the ID of the run to use. It needs the proposed v1.2.0 release.
 
 The signature says nothing about the workflow that checks it. On `pull_request`, GitHub takes that file from the pull request too, so have changes of `.github/workflows` and of the two files in `policy/` approved with [CODEOWNERS](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners). The artifacts are open to everyone who can read the repository. The sample test sends no tags to the file, so that it has no URL.
@@ -974,7 +974,7 @@ approval                review-815
 | --- | --- |
 | `sha256` | Computed from the bytes that were read, each file once |
 | `review`, `check` | Found again by `audit`. A report that differs in any value is refused |
-| `provenance` | Who signed the manifest, from the signature that `audit` checked. `NOT_REQUESTED` without the options for it, and `null` without the manifest of one run |
+| `provenance` | Who signed the manifest, from the signature that `audit` checked. `NOT_REQUESTED` without the options for it, and `null` without the manifest of one run. Older records do not have this field |
 | `evaluations` | PASS or BLOCK of each policy on each recorded run, as `evaluate` gives it. Made-up cases are not here. The decision of a policy without a limit is `null` |
 | `invalid_inputs` | Runs of a history that have no decision, and why. Any other invalid input means that there is no record |
 | `supplied` | **Not verified:** copied from `--release`, `--revision`, `--run` and `--approval` |
@@ -983,7 +983,7 @@ approval                review-815
 
 - **An approval is a claim.** `--approval` names one that was given elsewhere, such as the ID of a pull request review. `audit` does not look it up. `null` means that none was named.
 - **Integrity:** the digests detect a mix-up or a later change of a file. They do not say who made a file, except for a signed manifest, and anyone can write another record. Take the policies and the manifest from a trusted revision or job, and keep the record where the pull request cannot replace it.
-- **Versions:** only version 1 of a report is read. A later release can find other made-up cases, so make the record with the release that wrote the report. The record names its version.
+- **Versions:** only version 1 of a report is read. A later release can find other made-up cases, so make the record with the release that wrote the report. The record names its version. Within version 1 a record can gain fields, which stay optional in the schema, so records made before `provenance` was added are still valid. A missing `provenance` means that no signature was checked.
 - **Retention:** a record has limits, decisions, digests and the names that you choose, but no route, URL, tag, header, body or endpoint name. It can be kept longer than the evidence, which stays private. To check a record again, you need all its files: once the evidence is deleted, only the digest is left. `audit` stores and uploads nothing.
 - **Limits:** 1 MiB for the report. The other files have the limits of the review.
 
