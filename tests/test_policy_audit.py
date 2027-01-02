@@ -381,7 +381,20 @@ endpoints:
                     else:
                         target[field] = 1
                     with self.subTest(path=path, field=field):
-                        self.assertFalse(validator.is_valid(changed))
+                        # Version 1 had no `provenance` at first.
+                        optional = (*path, field) == ("provenance",)
+                        self.assertEqual(validator.is_valid(changed), optional)
+
+    def test_a_record_from_before_provenance_is_still_valid(self):
+        old = json.loads((ROOT / "tests/policy-audit-v1-without-provenance.json").read_text(encoding="utf-8"))
+        self.assertNotIn("provenance", old)
+        validator = Draft202012Validator(SCHEMA)
+        validator.validate(old)
+        for wrong in ("VERIFIED", {"status": "VERIFIED"}, {"status": "UNKNOWN"}):
+            with self.subTest(provenance=wrong):
+                self.assertFalse(validator.is_valid(old | {"provenance": wrong}))
+        new = self.record(self.recorded(), MAIN, PR, *RUN)
+        self.assertEqual(new["provenance"], {"status": "NOT_REQUESTED"})
 
 
 if __name__ == "__main__":

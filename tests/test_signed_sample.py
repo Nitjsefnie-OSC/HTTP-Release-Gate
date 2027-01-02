@@ -9,9 +9,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import yaml
+
 from http_release_gate import review as R
 
-D = Path(__file__).resolve().parents[1] / "examples/policy-review"
+ROOT = Path(__file__).resolve().parents[1]
+D = ROOT / "examples/policy-review"
 RUN, REVISION = "53197699765", "e61dda653c08018852d5d25b69f6b99d49605a44"
 FILES = "checkout.ndjson", "checkout.manifest.json", "checkout.sigstore.json", "trusted_root.jsonl", "producer.yml"
 
@@ -117,6 +120,18 @@ class SignedSampleTests(unittest.TestCase):
         self.refused("does not match the manifest", check="search-smoke")
         self.refused("signed by another", "--producer-run", RUN[:-1])
         self.refused("signed by another", "--producer-revision", REVISION[::-1])
+
+
+class SigningWorkflowTests(unittest.TestCase):
+    def test_every_job_runs_on_the_branch_of_the_producer_only(self):
+        # `branches` does not limit `workflow_dispatch`, which can start the workflow on any branch.
+        text = (ROOT / "examples/github-signed-load-test.yml").read_text(encoding="utf-8")
+        workflow = yaml.load(text, Loader=yaml.BaseLoader)
+        ref = yaml.safe_load((D / "signed/producer.yml").read_text(encoding="utf-8"))["ref"]
+        self.assertEqual([f"refs/heads/{branch}" for branch in workflow["on"]["push"]["branches"]], [ref])
+        for name, job in workflow["jobs"].items():
+            with self.subTest(job=name):
+                self.assertEqual(job.get("if"), f"github.ref == '{ref}'")
 
 
 if __name__ == "__main__":

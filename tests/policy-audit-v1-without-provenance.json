@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "kind": "policy-audit",
+  "tool": {
+    "name": "http-release-gate",
+    "version": "1.1.0"
+  },
+  "deployment": "NOT_AUTHORIZED",
+  "authorizes_deployment": false,
+  "report_format": "policy-review-v1",
+  "check": "checkout-smoke",
+  "sha256": {
+    "report": "fcdc001c5c7b56694b6b1dbb061bde4379e44c3cafa8496fedf98cac5088a98c",
+    "base": "69568b95386ad8052be0f708e2266fc0597e9bb96ba28d5dff5448850b8f1980",
+    "proposed": "e0f3336774023e042a69555046e61545d4cfde48d1428043637aa3e827e72079",
+    "manifest": "ab5e496807de43622a20de967898f50f7a956803d285e231b7e42d7aac29cad0"
+  },
+  "review": {
+    "engine": "k6",
+    "result": "REVIEW",
+    "recorded": {
+      "newly_accepted": 1,
+      "newly_blocked": 0,
+      "same_decision": 0,
+      "invalid": 0
+    },
+    "synthetic": {
+      "newly_accepted": 1,
+      "newly_blocked": 1
+    },
+    "findings": [
+      {
+        "match": "MATCHED",
+        "base_position": 1,
+        "proposed_position": 1,
+        "review": "REVIEW"
+      }
+    ]
+  },
+  "evaluations": [
+    {
+      "release": null,
+      "evidence_sha256": "6ed3c119490988b4dbb25085cb7044b0361915431b93bb69c627b5383b7c094c",
+      "requests": 20,
+      "change": "NEWLY_ACCEPTED",
+      "base": {
+        "decision": "BLOCK",
+        "violated": [
+          "p(99)<=400 ms"
+        ]
+      },
+      "proposed": {
+        "decision": "PASS",
+        "violated": []
+      }
+    }
+  ],
+  "invalid_inputs": [],
+  "supplied": {
+    "verified": false,
+    "release": null,
+    "revision": null,
+    "run": null,
+    "approval": null
+  },
+  "limitations": [
+    "BOUNDED_SEARCH",
+    "DIGESTS_DO_NOT_AUTHENTICATE",
+    "SUPPLIED_NOT_VERIFIED",
+    "NO_DEPLOYMENT_DECISION"
+  ]
+}
